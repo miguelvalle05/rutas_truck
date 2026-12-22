@@ -1,0 +1,90 @@
+{
+  "project_info": {
+    "project_number": "769848785984",
+    "project_id": "ml-rutas-app",
+    "storage_bucket": "ml-rutas-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:769848785984:android:61693b66460291a8a773a5",
+        "android_client_info": {
+          "package_name": "com.example.ml_rutas"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "769848785984-a353mnumjfa293a4kc48miq765b2c5a3.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.ml_rutas",
+            "certificate_hash": "349b045039108e60fda0d9f11589d2f1dc51dd63"
+          }
+        },
+        {
+          "client_id": "769848785984-8o2oqt9hv2gjo5dhgrvkia2nvche74tn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDQwwwq_ktXBX7UHrvvROuC_E2PETI0l8Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "769848785984-8o2oqt9hv2gjo5dhgrvkia2nvche74tn.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "769848785984-up7baklbgg117tlvk7kjlq8jpo16crnk.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.mlRutas"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:769848785984:android:efd2f09984000170a773a5",
+        "android_client_info": {
+          "package_name": "com.example.rutas_truck"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "769848785984-8o2oqt9hv2gjo5dhgrvkia2nvche74tn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDQwwwq_ktXBX7UHrvvROuC_E2PETI0l8Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "769848785984-8o2oqt9hv2gjo5dhgrvkia2nvche74tn.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "769848785984-up7baklbgg117tlvk7kjlq8jpo16crnk.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.mlRutas"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
