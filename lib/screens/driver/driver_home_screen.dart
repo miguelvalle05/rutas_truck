@@ -1,3 +1,4 @@
+
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
@@ -23,6 +24,7 @@ double? _leerNumero(String texto) =>
 
 class DriverHomeScreen extends StatefulWidget {
   final AppUser user;
+
   const DriverHomeScreen({super.key, required this.user});
 
   @override
@@ -63,7 +65,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Operador • Rutas Truck', style: TextStyle(fontSize: 17)),
+            const Text(
+              'Operador • Rutas Truck',
+              style: TextStyle(fontSize: 17),
+            ),
             Text(
               widget.user.name,
               style: const TextStyle(fontSize: 12, color: Colors.white60),
@@ -100,7 +105,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 }
 
 // ============================================================================
-// HELPER PARA SUBIR EVIDENCIA (Funciona en Web y Móvil)
+// SUBIR FOTO DE EVIDENCIA
 // ============================================================================
 Future<String> _subirFotoEvidencia({
   required String driverId,
@@ -109,12 +114,48 @@ Future<String> _subirFotoEvidencia({
   required XFile file,
 }) async {
   final Uint8List bytes = await file.readAsBytes();
+  final safeFolio = folio.replaceAll(RegExp(r'[^\w\-]'), '_');
+
   final ref = FirebaseStorage.instance
       .ref()
-      .child('evidencias_truck/$driverId/$folio/$nombreArchivo.jpg');
+      .child('evidencias_truck/$driverId/$safeFolio/$nombreArchivo.jpg');
 
-  await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
+  await ref.putData(
+    bytes,
+    SettableMetadata(contentType: 'image/jpeg'),
+  );
+
   return ref.getDownloadURL();
+}
+
+// ============================================================================
+// MODAL CENTRADO
+// ============================================================================
+Future<T?> _mostrarModalCentrado<T>(
+  BuildContext context, {
+  required Widget child,
+}) {
+  return showDialog<T>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => Dialog(
+      backgroundColor: const Color(0xFF1E293B),
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: 24,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: child,
+        ),
+      ),
+    ),
+  );
 }
 
 // ============================================================================
@@ -136,17 +177,36 @@ class _ViajesActivosTab extends StatefulWidget {
 }
 
 class _ViajesActivosTabState extends State<_ViajesActivosTab> {
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _stream =
-      widget.viajesCol
-          .where('driverId', isEqualTo: widget.user.uid)
-          .where(
-            'status',
-            whereIn: [
-              TruckTripStatus.pending.code,
-              TruckTripStatus.inProgress.code,
-            ],
-          )
-          .snapshots();
+  late Stream<QuerySnapshot<Map<String, dynamic>>> _stream;
+
+  @override
+  void initState() {
+    super.initState();
+    _stream = _buildStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ViajesActivosTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.user.uid != widget.user.uid ||
+        oldWidget.viajesCol != widget.viajesCol) {
+      _stream = _buildStream();
+    }
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _buildStream() {
+    return widget.viajesCol
+        .where('driverId', isEqualTo: widget.user.uid)
+        .where(
+          'status',
+          whereIn: [
+            TruckTripStatus.pending.code,
+            TruckTripStatus.inProgress.code,
+          ],
+        )
+        .snapshots();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -155,7 +215,9 @@ class _ViajesActivosTabState extends State<_ViajesActivosTab> {
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Center(
-            child: CircularProgressIndicator(color: Color(0xFFF97316)),
+            child: CircularProgressIndicator(
+              color: Color(0xFFF97316),
+            ),
           );
         }
 
@@ -173,6 +235,7 @@ class _ViajesActivosTabState extends State<_ViajesActivosTab> {
         }
 
         final docs = snap.data?.docs ?? [];
+
         if (docs.isEmpty) {
           return const Center(
             child: Padding(
@@ -188,7 +251,10 @@ class _ViajesActivosTabState extends State<_ViajesActivosTab> {
                   SizedBox(height: 12),
                   Text(
                     'No tienes viajes pendientes asignados.',
-                    style: TextStyle(color: Colors.white70, fontSize: 16),
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 16,
+                    ),
                   ),
                 ],
               ),
@@ -216,6 +282,9 @@ class _ViajesActivosTabState extends State<_ViajesActivosTab> {
   }
 }
 
+// ============================================================================
+// TARJETA DE VIAJE
+// ============================================================================
 class _ViajeActivoCard extends StatelessWidget {
   final ViajeTruck viaje;
   final DocumentReference<Map<String, dynamic>> viajeRef;
@@ -283,16 +352,25 @@ class _ViajeActivoCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               'Fecha: $fechaStr  •  Cliente: ${viaje.cliente}',
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 13,
+              ),
             ),
             Text(
               'Unidad: ${viaje.unidadChofer}',
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 13,
+              ),
             ),
             if (viaje.odometerStart != null)
               Text(
                 'Km Inicio: ${viaje.odometerStart} km',
-                style: const TextStyle(color: Colors.greenAccent, fontSize: 13),
+                style: const TextStyle(
+                  color: Colors.greenAccent,
+                  fontSize: 13,
+                ),
               ),
             if (viaje.notasAdmin.isNotEmpty) ...[
               const SizedBox(height: 8),
@@ -304,7 +382,10 @@ class _ViajeActivoCard extends StatelessWidget {
                 ),
                 child: Text(
                   'Indicaciones: ${viaje.notasAdmin}',
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ],
@@ -332,12 +413,16 @@ class _ViajeActivoCard extends StatelessWidget {
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   foregroundColor: const Color(0xFFF97316),
-                  side: const BorderSide(color: Color(0xFFF97316)),
+                  side: const BorderSide(
+                    color: Color(0xFFF97316),
+                  ),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                 ),
-                onPressed: () => _mostrarSheetAgregarGasto(context),
+                onPressed: () => _mostrarModalAgregarGasto(context),
                 icon: const Icon(Icons.receipt_long),
-                label: const Text('Registrar Gasto (Diésel, Comida, Otro)'),
+                label: const Text(
+                  'Registrar Gasto (Diésel, Comida, Otro)',
+                ),
               ),
               const SizedBox(height: 8),
               ElevatedButton.icon(
@@ -357,518 +442,609 @@ class _ViajeActivoCard extends StatelessWidget {
     );
   }
 
-  // --- INICIAR VIAJE ---
+  // ==========================================================================
+  // INICIAR VIAJE
+  // ==========================================================================
   void _mostrarDialogoIniciarViaje(BuildContext context) {
     final kmCtrl = TextEditingController();
     XFile? fotoTablero;
     bool guardando = false;
     String? error;
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E293B),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 16,
-          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-        ),
-        child: StatefulBuilder(
-          builder: (ctx, setModalState) => SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Iniciar Viaje • ${viaje.folio}',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: kmCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: _decimalFormatters,
-                  decoration: const InputDecoration(
-                    labelText: 'Kilometraje de inicio',
-                    suffixText: 'km',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.speed),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final picker = ImagePicker();
-                    final img = await picker.pickImage(
-                      source: ImageSource.camera,
-                      imageQuality: 70,
-                    );
-                    if (img != null && ctx.mounted) {
-                      setModalState(() => fotoTablero = img);
-                    }
-                  },
-                  icon: Icon(
-                    fotoTablero == null ? Icons.camera_alt : Icons.check_circle,
-                    color: fotoTablero == null
-                        ? const Color(0xFFF97316)
-                        : Colors.greenAccent,
-                  ),
-                  label: Text(
-                    fotoTablero == null
-                        ? 'Tomar foto de tablero'
-                        : 'Foto capturada: ${fotoTablero!.name}',
-                  ),
-                ),
-                if (error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
+    _mostrarModalCentrado(
+      context,
+      child: StatefulBuilder(
+        builder: (ctx, setModalState) => SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
                     child: Text(
-                      error!,
-                      style: const TextStyle(color: Colors.redAccent),
+                      'Iniciar Viaje • ${viaje.folio}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF97316),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: guardando
+                        ? null
+                        : () => Navigator.pop(ctx),
                   ),
-                  onPressed: guardando
-                      ? null
-                      : () async {
-                          final km = _leerNumero(kmCtrl.text);
-                          if (km == null || km <= 0) {
-                            setModalState(
-                              () => error = 'Ingresa el kilometraje inicial.',
-                            );
-                            return;
-                          }
-                          if (fotoTablero == null) {
-                            setModalState(
-                              () => error = 'Toma la foto del tablero.',
-                            );
-                            return;
-                          }
-
-                          setModalState(() {
-                            guardando = true;
-                            error = null;
-                          });
-                          try {
-                            final url = await _subirFotoEvidencia(
-                              driverId: driverUid,
-                              folio: viaje.folio,
-                              nombreArchivo:
-                                  'inicio_tablero_${DateTime.now().millisecondsSinceEpoch}',
-                              file: fotoTablero!,
-                            );
-
-                            await viajeRef.update({
-                              'status': TruckTripStatus.inProgress.code,
-                              'odometerStart': km,
-                              'fuelEvidenceUrl': url,
-                              'startedAt': FieldValue.serverTimestamp(),
-                              'updatedAt': FieldValue.serverTimestamp(),
-                            });
-
-                            if (ctx.mounted) Navigator.pop(ctx);
-                          } catch (e) {
-                            if (ctx.mounted) {
-                              setModalState(() {
-                                guardando = false;
-                                error = 'Error: $e';
-                              });
-                            }
-                          }
-                        },
-                  child: Text(guardando ? 'Subiendo...' : 'Confirmar Inicio'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: kmCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
                 ),
-              ],
-            ),
+                inputFormatters: _decimalFormatters,
+                decoration: const InputDecoration(
+                  labelText: 'Kilometraje de inicio',
+                  suffixText: 'km',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.speed),
+                ),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: guardando
+                    ? null
+                    : () async {
+                        final img = await ImagePicker().pickImage(
+                          source: ImageSource.camera,
+                          imageQuality: 70,
+                        );
+
+                        if (img != null && ctx.mounted) {
+                          setModalState(() => fotoTablero = img);
+                        }
+                      },
+                icon: Icon(
+                  fotoTablero == null
+                      ? Icons.camera_alt
+                      : Icons.check_circle,
+                  color: fotoTablero == null
+                      ? const Color(0xFFF97316)
+                      : Colors.greenAccent,
+                ),
+                label: Text(
+                  fotoTablero == null
+                      ? 'Tomar foto de tablero'
+                      : 'Foto capturada: ${fotoTablero!.name}',
+                ),
+              ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    error!,
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
+                ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF97316),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                onPressed: guardando
+                    ? null
+                    : () async {
+                        final km = _leerNumero(kmCtrl.text);
+
+                        if (km == null || km <= 0) {
+                          setModalState(
+                            () => error = 'Ingresa el kilometraje inicial.',
+                          );
+                          return;
+                        }
+
+                        if (fotoTablero == null) {
+                          setModalState(
+                            () => error = 'Toma la foto del tablero.',
+                          );
+                          return;
+                        }
+
+                        setModalState(() {
+                          guardando = true;
+                          error = null;
+                        });
+
+                        try {
+                          final url = await _subirFotoEvidencia(
+                            driverId: driverUid,
+                            folio: viaje.folio,
+                            nombreArchivo:
+                                'inicio_tablero_${DateTime.now().millisecondsSinceEpoch}',
+                            file: fotoTablero!,
+                          );
+
+                          await viajeRef.update({
+                            'status': TruckTripStatus.inProgress.code,
+                            'odometerStart': km,
+                            'fuelEvidenceUrl': url,
+                            'startedAt': FieldValue.serverTimestamp(),
+                            'updatedAt': FieldValue.serverTimestamp(),
+                          });
+
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setModalState(() {
+                              guardando = false;
+                              error = 'Error: $e';
+                            });
+                          }
+                        }
+                      },
+                child: Text(
+                  guardando ? 'Subiendo...' : 'Confirmar Inicio',
+                ),
+              ),
+            ],
           ),
         ),
       ),
-    );
+    ).whenComplete(kmCtrl.dispose);
   }
 
-  // --- REGISTRAR GASTO EN RUTA ---
-  void _mostrarSheetAgregarGasto(BuildContext context) {
+  // ==========================================================================
+  // REGISTRAR GASTO
+  // ==========================================================================
+  void _mostrarModalAgregarGasto(BuildContext context) {
     String conceptoTipo = 'Diésel';
     String formaPago = 'Efectivo';
+
     final detalleCtrl = TextEditingController();
     final montoCtrl = TextEditingController();
+
     XFile? fotoTicket;
     bool guardando = false;
     String? error;
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E293B),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 16,
-          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-        ),
-        child: StatefulBuilder(
-          builder: (ctx, setModalState) => SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Registrar Gasto • ${viaje.folio}',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: conceptoTipo,
-                  items: const [
-                    DropdownMenuItem(value: 'Diésel', child: Text('Diésel')),
-                    DropdownMenuItem(value: 'Comidas', child: Text('Comidas')),
-                    DropdownMenuItem(value: 'Casetas', child: Text('Casetas')),
-                    DropdownMenuItem(value: 'Maniobra', child: Text('Maniobra')),
-                    DropdownMenuItem(value: 'Otro', child: Text('Otro gasto')),
-                  ],
-                  onChanged: (v) =>
-                      setModalState(() => conceptoTipo = v ?? 'Diésel'),
-                  decoration: const InputDecoration(
-                    labelText: 'Tipo de gasto',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: formaPago,
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'Efectivo',
-                            child: Text('Efectivo'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'Transferencia/TAG',
-                            child: Text('Transferencia/TAG'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'Tarjeta',
-                            child: Text('Tarjeta'),
-                          ),
-                        ],
-                        onChanged: (v) =>
-                            setModalState(() => formaPago = v ?? 'Efectivo'),
-                        decoration: const InputDecoration(
-                          labelText: 'Forma de pago',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 120,
-                      child: TextField(
-                        controller: montoCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        inputFormatters: _decimalFormatters,
-                        decoration: const InputDecoration(
-                          labelText: 'Monto',
-                          prefixText: '\$ ',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: detalleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Descripción / Nota (litros, lugar...)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final img = await ImagePicker().pickImage(
-                      source: ImageSource.camera,
-                      imageQuality: 65,
-                    );
-                    if (img != null && ctx.mounted) {
-                      setModalState(() => fotoTicket = img);
-                    }
-                  },
-                  icon: Icon(
-                    fotoTicket == null ? Icons.camera_alt : Icons.check_circle,
-                    color: fotoTicket == null
-                        ? const Color(0xFFF97316)
-                        : Colors.greenAccent,
-                  ),
-                  label: Text(
-                    fotoTicket == null
-                        ? 'Foto del ticket (opcional)'
-                        : 'Ticket adjunto',
-                  ),
-                ),
-                if (error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
+    _mostrarModalCentrado(
+      context,
+      child: StatefulBuilder(
+        builder: (ctx, setModalState) => SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
                     child: Text(
-                      error!,
-                      style: const TextStyle(color: Colors.redAccent),
+                      'Registrar Gasto • ${viaje.folio}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                const SizedBox(height: 14),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF97316),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: guardando
+                        ? null
+                        : () => Navigator.pop(ctx),
                   ),
-                  onPressed: guardando
-                      ? null
-                      : () async {
-                          final monto = _leerNumero(montoCtrl.text);
-                          if (monto == null || monto <= 0) {
-                            setModalState(
-                              () => error = 'Ingresa un monto válido.',
-                            );
-                            return;
-                          }
-
-                          setModalState(() {
-                            guardando = true;
-                            error = null;
-                          });
-                          try {
-                            String ticketUrl = '';
-                            if (fotoTicket != null) {
-                              ticketUrl = await _subirFotoEvidencia(
-                                driverId: driverUid,
-                                folio: viaje.folio,
-                                nombreArchivo:
-                                    'gasto_${DateTime.now().millisecondsSinceEpoch}',
-                                file: fotoTicket!,
-                              );
-                            }
-
-                            final conceptoFinal = detalleCtrl.text.trim().isEmpty
-                                ? conceptoTipo
-                                : '$conceptoTipo - ${detalleCtrl.text.trim()}';
-
-                            final gasto = GastoTruck(
-                              id: '',
-                              tipo: GastoTruckTipo.gasto,
-                              personaPago: driverName,
-                              formaPago: formaPago,
-                              concepto: conceptoFinal,
-                              monto: monto,
-                              comprobanteUrl: ticketUrl,
-                              fecha: DateTime.now(),
-                              createdBy: driverUid,
-                            );
-
-                            final batch = FirebaseFirestore.instance.batch();
-                            batch.set(
-                              viajeRef.collection('gastos_truck').doc(),
-                              gasto.toMap(),
-                            );
-                            batch.update(viajeRef, {
-                              'totalGastos': FieldValue.increment(monto),
-                              'utilidadNeta': FieldValue.increment(-monto),
-                              'updatedAt': FieldValue.serverTimestamp(),
-                            });
-                            await batch.commit();
-
-                            if (ctx.mounted) Navigator.pop(ctx);
-                          } catch (e) {
-                            if (ctx.mounted) {
-                              setModalState(() {
-                                guardando = false;
-                                error = 'Error: $e';
-                              });
-                            }
-                          }
-                        },
-                  child: Text(guardando ? 'Guardando...' : 'Guardar Gasto'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: conceptoTipo,
+                items: const [
+                  DropdownMenuItem(
+                    value: 'Diésel',
+                    child: Text('Diésel'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'Comidas',
+                    child: Text('Comidas'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'Casetas',
+                    child: Text('Casetas'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'Maniobra',
+                    child: Text('Maniobra'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'Otro',
+                    child: Text('Otro gasto'),
+                  ),
+                ],
+                onChanged: (v) {
+                  setModalState(() {
+                    conceptoTipo = v ?? 'Diésel';
+                  });
+                },
+                decoration: const InputDecoration(
+                  labelText: 'Tipo de gasto',
+                  border: OutlineInputBorder(),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: formaPago,
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'Efectivo',
+                          child: Text('Efectivo'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'Transferencia/TAG',
+                          child: Text('Transferencia/TAG'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'Tarjeta',
+                          child: Text('Tarjeta'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        setModalState(() {
+                          formaPago = v ?? 'Efectivo';
+                        });
+                      },
+                      decoration: const InputDecoration(
+                        labelText: 'Forma de pago',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 124,
+                    child: TextField(
+                      controller: montoCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      inputFormatters: _decimalFormatters,
+                      decoration: const InputDecoration(
+                        labelText: 'Monto',
+                        prefixText: '\$ ',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: detalleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Descripción / Nota (litros, lugar...)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: guardando
+                    ? null
+                    : () async {
+                        final img = await ImagePicker().pickImage(
+                          source: ImageSource.camera,
+                          imageQuality: 65,
+                        );
+
+                        if (img != null && ctx.mounted) {
+                          setModalState(() => fotoTicket = img);
+                        }
+                      },
+                icon: Icon(
+                  fotoTicket == null
+                      ? Icons.camera_alt
+                      : Icons.check_circle,
+                  color: fotoTicket == null
+                      ? const Color(0xFFF97316)
+                      : Colors.greenAccent,
+                ),
+                label: Text(
+                  fotoTicket == null
+                      ? 'Foto del ticket (opcional)'
+                      : 'Ticket adjunto',
+                ),
+              ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    error!,
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
+                ),
+              const SizedBox(height: 14),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF97316),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                onPressed: guardando
+                    ? null
+                    : () async {
+                        final monto = _leerNumero(montoCtrl.text);
+
+                        if (monto == null || monto <= 0) {
+                          setModalState(
+                            () => error = 'Ingresa un monto válido.',
+                          );
+                          return;
+                        }
+
+                        setModalState(() {
+                          guardando = true;
+                          error = null;
+                        });
+
+                        try {
+                          String ticketUrl = '';
+
+                          if (fotoTicket != null) {
+                            ticketUrl = await _subirFotoEvidencia(
+                              driverId: driverUid,
+                              folio: viaje.folio,
+                              nombreArchivo:
+                                  'gasto_${DateTime.now().millisecondsSinceEpoch}',
+                              file: fotoTicket!,
+                            );
+                          }
+
+                          final conceptoFinal =
+                              detalleCtrl.text.trim().isEmpty
+                                  ? conceptoTipo
+                                  : '$conceptoTipo - ${detalleCtrl.text.trim()}';
+
+                          final gasto = GastoTruck(
+                            id: '',
+                            tipo: GastoTruckTipo.gasto,
+                            personaPago: driverName,
+                            formaPago: formaPago,
+                            concepto: conceptoFinal,
+                            monto: monto,
+                            comprobanteUrl: ticketUrl,
+                            fecha: DateTime.now(),
+                            createdBy: driverUid,
+                          );
+
+                          final batch = FirebaseFirestore.instance.batch();
+
+                          batch.set(
+                            viajeRef.collection('gastos_truck').doc(),
+                            {
+                              ...gasto.toMap(),
+                              'driverId': driverUid,
+                              'folio': viaje.folio,
+                            },
+                          );
+
+                          batch.update(viajeRef, {
+                            'totalGastos': FieldValue.increment(monto),
+                            'utilidadNeta': FieldValue.increment(-monto),
+                            'updatedAt': FieldValue.serverTimestamp(),
+                          });
+
+                          await batch.commit();
+
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setModalState(() {
+                              guardando = false;
+                              error = 'Error: $e';
+                            });
+                          }
+                        }
+                      },
+                child: Text(
+                  guardando ? 'Guardando...' : 'Guardar Gasto',
+                ),
+              ),
+            ],
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      detalleCtrl.dispose();
+      montoCtrl.dispose();
+    });
   }
 
-  // --- FINALIZAR VIAJE ---
+  // ==========================================================================
+  // FINALIZAR VIAJE
+  // ==========================================================================
   void _mostrarDialogoFinalizarViaje(BuildContext context) {
     final kmFinCtrl = TextEditingController();
     final comentariosCtrl = TextEditingController();
+
     XFile? fotoEntrega;
     bool guardando = false;
     String? error;
 
     final double? kmInicio = viaje.odometerStart;
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E293B),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 16,
-          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-        ),
-        child: StatefulBuilder(
-          builder: (ctx, setModalState) => SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Finalizar Viaje • ${viaje.folio}',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: kmFinCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: _decimalFormatters,
-                  decoration: InputDecoration(
-                    labelText:
-                        'Kilometraje final (Inicio: ${kmInicio ?? 0} km)',
-                    suffixText: 'km',
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(Icons.speed),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: comentariosCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Comentarios / Incidencias de la entrega',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final img = await ImagePicker().pickImage(
-                      source: ImageSource.camera,
-                      imageQuality: 70,
-                    );
-                    if (img != null && ctx.mounted) {
-                      setModalState(() => fotoEntrega = img);
-                    }
-                  },
-                  icon: Icon(
-                    fotoEntrega == null ? Icons.camera_alt : Icons.check_circle,
-                    color: fotoEntrega == null
-                        ? const Color(0xFFF97316)
-                        : Colors.greenAccent,
-                  ),
-                  label: Text(
-                    fotoEntrega == null
-                        ? 'Foto tablero / entrega (opcional)'
-                        : 'Evidencia lista',
-                  ),
-                ),
-                if (error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
+    _mostrarModalCentrado(
+      context,
+      child: StatefulBuilder(
+        builder: (ctx, setModalState) => SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
                     child: Text(
-                      error!,
-                      style: const TextStyle(color: Colors.redAccent),
+                      'Finalizar Viaje • ${viaje.folio}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                const SizedBox(height: 14),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green.shade700,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: guardando
+                        ? null
+                        : () => Navigator.pop(ctx),
                   ),
-                  onPressed: guardando
-                      ? null
-                      : () async {
-                          final kmFin = _leerNumero(kmFinCtrl.text);
-                          if (kmFin == null ||
-                              (kmInicio != null && kmFin < kmInicio)) {
-                            setModalState(
-                              () => error =
-                                  'El kilometraje final debe ser mayor o igual al inicial.',
-                            );
-                            return;
-                          }
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: kmFinCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                inputFormatters: _decimalFormatters,
+                decoration: InputDecoration(
+                  labelText:
+                      'Kilometraje final (Inicio: ${kmInicio ?? 0} km)',
+                  suffixText: 'km',
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.speed),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: comentariosCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Comentarios / Incidencias de la entrega',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: guardando
+                    ? null
+                    : () async {
+                        final img = await ImagePicker().pickImage(
+                          source: ImageSource.camera,
+                          imageQuality: 70,
+                        );
 
-                          setModalState(() {
-                            guardando = true;
-                            error = null;
-                          });
-                          try {
-                            String entregaUrl = '';
-                            if (fotoEntrega != null) {
-                              entregaUrl = await _subirFotoEvidencia(
-                                driverId: driverUid,
-                                folio: viaje.folio,
-                                nombreArchivo:
-                                    'fin_entrega_${DateTime.now().millisecondsSinceEpoch}',
-                                file: fotoEntrega!,
-                              );
-                            }
-
-                            await viajeRef.update({
-                              'status': TruckTripStatus.completed.code,
-                              'odometerEnd': kmFin,
-                              'deliveryEvidenceUrl': entregaUrl,
-                              'driverNotes': comentariosCtrl.text.trim(),
-                              'completedAt': FieldValue.serverTimestamp(),
-                              'updatedAt': FieldValue.serverTimestamp(),
-                            });
-
-                            if (ctx.mounted) Navigator.pop(ctx);
-                          } catch (e) {
-                            if (ctx.mounted) {
-                              setModalState(() {
-                                guardando = false;
-                                error = 'Error: $e';
-                              });
-                            }
-                          }
-                        },
+                        if (img != null && ctx.mounted) {
+                          setModalState(() => fotoEntrega = img);
+                        }
+                      },
+                icon: Icon(
+                  fotoEntrega == null
+                      ? Icons.camera_alt
+                      : Icons.check_circle,
+                  color: fotoEntrega == null
+                      ? const Color(0xFFF97316)
+                      : Colors.greenAccent,
+                ),
+                label: Text(
+                  fotoEntrega == null
+                      ? 'Foto tablero / entrega (opcional)'
+                      : 'Evidencia lista',
+                ),
+              ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
                   child: Text(
-                    guardando ? 'Finalizando...' : 'Confirmar Fin de Viaje',
+                    error!,
+                    style: const TextStyle(color: Colors.redAccent),
                   ),
                 ),
-              ],
-            ),
+              const SizedBox(height: 14),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green.shade700,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                onPressed: guardando
+                    ? null
+                    : () async {
+                        final kmFin = _leerNumero(kmFinCtrl.text);
+
+                        if (kmFin == null ||
+                            kmFin <= 0 ||
+                            (kmInicio != null && kmFin < kmInicio)) {
+                          setModalState(
+                            () => error =
+                                'El kilometraje final debe ser mayor o igual al inicial.',
+                          );
+                          return;
+                        }
+
+                        setModalState(() {
+                          guardando = true;
+                          error = null;
+                        });
+
+                        try {
+                          String entregaUrl = '';
+
+                          if (fotoEntrega != null) {
+                            entregaUrl = await _subirFotoEvidencia(
+                              driverId: driverUid,
+                              folio: viaje.folio,
+                              nombreArchivo:
+                                  'fin_entrega_${DateTime.now().millisecondsSinceEpoch}',
+                              file: fotoEntrega!,
+                            );
+                          }
+
+                          await viajeRef.update({
+                            'status': TruckTripStatus.completed.code,
+                            'odometerEnd': kmFin,
+                            'deliveryEvidenceUrl': entregaUrl,
+                            'driverNotes': comentariosCtrl.text.trim(),
+                            'completedAt': FieldValue.serverTimestamp(),
+                            'updatedAt': FieldValue.serverTimestamp(),
+                          });
+
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setModalState(() {
+                              guardando = false;
+                              error = 'Error: $e';
+                            });
+                          }
+                        }
+                      },
+                child: Text(
+                  guardando
+                      ? 'Finalizando...'
+                      : 'Confirmar Fin de Viaje',
+                ),
+              ),
+            ],
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      kmFinCtrl.dispose();
+      comentariosCtrl.dispose();
+    });
   }
 }
 
@@ -891,11 +1067,29 @@ class _HistorialChoferTab extends StatefulWidget {
 }
 
 class _HistorialChoferTabState extends State<_HistorialChoferTab> {
-  // Sin orderBy('fecha') en la query para evitar el índice compuesto en Firestore.
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _stream =
-      widget.viajesCol
-          .where('driverId', isEqualTo: widget.user.uid)
-          .snapshots();
+  late Stream<QuerySnapshot<Map<String, dynamic>>> _stream;
+
+  @override
+  void initState() {
+    super.initState();
+    _stream = _buildStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HistorialChoferTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.user.uid != widget.user.uid ||
+        oldWidget.viajesCol != widget.viajesCol) {
+      _stream = _buildStream();
+    }
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _buildStream() {
+    return widget.viajesCol
+        .where('driverId', isEqualTo: widget.user.uid)
+        .snapshots();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -904,7 +1098,9 @@ class _HistorialChoferTabState extends State<_HistorialChoferTab> {
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Center(
-            child: CircularProgressIndicator(color: Color(0xFFF97316)),
+            child: CircularProgressIndicator(
+              color: Color(0xFFF97316),
+            ),
           );
         }
 
@@ -921,6 +1117,7 @@ class _HistorialChoferTabState extends State<_HistorialChoferTab> {
         }
 
         final docs = snap.data?.docs ?? [];
+
         final completados = docs
             .map(ViajeTruck.fromDoc)
             .where((v) => v.status == TruckTripStatus.completed)
@@ -953,7 +1150,8 @@ class _HistorialChoferTabState extends State<_HistorialChoferTab> {
                 title: Text('${v.folio} • ${v.origenDestino}'),
                 subtitle: Text(
                   '$fechaStr  •  Cliente: ${v.cliente}\n'
-                  'Recorrido: ${v.kmTraveled.toStringAsFixed(1)} km  •  Gastos: ${widget.currency.format(v.totalGastos)}',
+                  'Recorrido: ${v.kmTraveled.toStringAsFixed(1)} km  •  '
+                  'Gastos: ${widget.currency.format(v.totalGastos)}',
                 ),
                 isThreeLine: true,
               ),
