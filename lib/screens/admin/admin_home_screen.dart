@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -43,6 +44,158 @@ String? _urlComprobante(Map<String, dynamic> g) {
     }
   }
   return null;
+}
+
+// ============================================================================
+// ETAPAS, HORAS Y RENDIMIENTO DE COMBUSTIBLE
+// ============================================================================
+enum _EtapaAdmin {
+  asignado('asignado', 'Asignado', Icons.assignment_ind, Colors.blueGrey),
+  porCarga('por_carga', 'Por carga', Icons.inventory_2, Colors.orange),
+  ida('ida', 'En ida', Icons.local_shipping, Colors.lightBlueAccent),
+  descansoIda('descanso_ida', 'Pausa ida', Icons.pause_circle_filled, Colors.amber),
+  entrega('entrega', 'Entrega', Icons.where_to_vote, Colors.cyanAccent),
+  regreso('regreso', 'En regreso', Icons.keyboard_return, Colors.greenAccent),
+  descansoRegreso('descanso_regreso', 'Pausa regreso', Icons.pause_circle_filled, Colors.amber),
+  finalizado('finalizado', 'Finalizado', Icons.check_circle, Colors.greenAccent);
+
+  final String code;
+  final String label;
+  final IconData icon;
+  final Color color;
+
+  const _EtapaAdmin(this.code, this.label, this.icon, this.color);
+
+  bool get esPausa => this == descansoIda || this == descansoRegreso;
+
+  static _EtapaAdmin fromData(Map<String, dynamic> data) {
+    final status = (data['status'] ?? 'pendiente').toString().toLowerCase();
+    if (status == 'completed' || status == 'completado') {
+      return _EtapaAdmin.finalizado;
+    }
+    final code = (data['etapaActual'] ?? '').toString();
+    return _EtapaAdmin.values.firstWhere(
+      (e) => e.code == code,
+      orElse: () => (status == 'in_progress' || status == 'en_ruta')
+          ? _EtapaAdmin.ida
+          : _EtapaAdmin.asignado,
+    );
+  }
+}
+
+class _HorasViaje {
+  final Duration ida;
+  final Duration regreso;
+  final Duration descanso;
+
+  const _HorasViaje({
+    required this.ida,
+    required this.regreso,
+    required this.descanso,
+  });
+}
+
+String _fmtHoras(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes.remainder(60).abs();
+  return '${h}h ${m.toString().padLeft(2, '0')}m';
+}
+
+_HorasViaje _calcularHorasAdmin(Map<String, dynamic> data, DateTime ahora) {
+  final rawTramos = data['tramosEtapas'];
+  if (rawTramos is List && rawTramos.isNotEmpty) {
+    Duration ida = Duration.zero;
+    Duration regreso = Duration.zero;
+    Duration descanso = Duration.zero;
+
+    for (final item in rawTramos) {
+      if (item is! Map) continue;
+      final etapa = (item['etapa'] ?? '').toString();
+      final inicioTs = item['inicio'];
+      final finTs = item['fin'];
+      if (inicioTs is! Timestamp) continue;
+      final inicio = inicioTs.toDate();
+      final fin = finTs is Timestamp ? finTs.toDate() : ahora;
+      if (fin.isBefore(inicio)) continue;
+      final diff = fin.difference(inicio);
+
+      switch (etapa) {
+        case 'ida':
+          ida += diff;
+          break;
+        case 'regreso':
+          regreso += diff;
+          break;
+        case 'descanso_ida':
+        case 'descanso_regreso':
+          descanso += diff;
+          break;
+      }
+    }
+    return _HorasViaje(ida: ida, regreso: regreso, descanso: descanso);
+  }
+
+  return _HorasViaje(
+    ida: Duration(minutes: (data['horasIdaMin'] as num?)?.toInt() ?? 0),
+    regreso: Duration(minutes: (data['horasRegresoMin'] as num?)?.toInt() ?? 0),
+    descanso: Duration(minutes: (data['horasDescansoMin'] as num?)?.toInt() ?? 0),
+  );
+}
+
+class _RendimientoInfo {
+  final double kmRecorridos;
+  final double litros;
+
+  const _RendimientoInfo({
+    required this.kmRecorridos,
+    required this.litros,
+  });
+
+  double? get kmPorLitro =>
+      (kmRecorridos > 0 && litros > 0) ? (kmRecorridos / litros) : null;
+}
+
+double _extraerLitrosDeGastos(List<Map<String, dynamic>> gastos) {
+  double total = 0;
+  final regexLitros = RegExp(
+    r'(\d+(?:[.,]\d+)?)\s*(?:l|lt|lts|litro|litros)\b',
+    caseSensitive: false,
+  );
+  for (final g in gastos) {
+    final tipo = (g['tipo'] ?? 'gasto').toString();
+    if (tipo == 'aportacion') continue;
+    final cap = g['litros'];
+    if (cap is num && cap > 0) {
+      total += cap.toDouble();
+      continue;
+    }
+    final concepto = (g['concepto'] ?? '').toString();
+    if (concepto.toLowerCase().contains('diésel') ||
+        concepto.toLowerCase().contains('diesel') ||
+        concepto.toLowerCase().contains('combustible')) {
+      final match = regexLitros.firstMatch(concepto);
+      if (match != null) {
+        final val = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+        if (val != null && val > 0) total += val;
+      }
+    }
+  }
+  return total;
+}
+
+_RendimientoInfo _calcularRendimiento(
+  Map<String, dynamic> data, {
+  List<Map<String, dynamic>> gastos = const [],
+}) {
+  final kmIni = ((data['odometerStart'] ?? 0) as num).toDouble();
+  final kmFin = ((data['odometerEnd'] ?? 0) as num).toDouble();
+  final kmRecorridos = (kmFin > kmIni && kmIni > 0) ? (kmFin - kmIni) : 0.0;
+
+  double litros = ((data['litrosDiesel'] ?? data['litros'] ?? 0) as num).toDouble();
+  if (litros <= 0 && gastos.isNotEmpty) {
+    litros = _extraerLitrosDeGastos(gastos);
+  }
+  return _RendimientoInfo(kmRecorridos: kmRecorridos, litros: litros);
 }
 
 enum _ModoPeriodo { semana, mes, rango }
@@ -135,18 +288,8 @@ class _PeriodoFiltro {
     final finInclusive = finExclusivo.subtract(const Duration(days: 1));
     if (modo == _ModoPeriodo.mes) {
       const meses = [
-        'ENERO',
-        'FEBRERO',
-        'MARZO',
-        'ABRIL',
-        'MAYO',
-        'JUNIO',
-        'JULIO',
-        'AGOSTO',
-        'SEPTIEMBRE',
-        'OCTUBRE',
-        'NOVIEMBRE',
-        'DICIEMBRE',
+        'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
+        'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE',
       ];
       return '${meses[inicio.month - 1]} ${inicio.year}';
     }
@@ -204,6 +347,77 @@ void _verImagenCompleta(BuildContext context, String url, String titulo) {
       ),
     ),
   );
+}
+
+// ============================================================================
+// FOTOS DEL VIAJE (TABLERO AL INICIAR CARGA Y AL FINALIZAR)
+// ============================================================================
+class _FotosViaje extends StatelessWidget {
+  final Map<String, dynamic> data;
+  final bool mostrarVacio;
+
+  const _FotosViaje({required this.data, this.mostrarVacio = false});
+
+  @override
+  Widget build(BuildContext context) {
+    const campos = {
+      'fuelEvidenceUrl': 'Tablero de carga (inicio)',
+      'deliveryEvidenceUrl': 'Entrega / tablero final',
+    };
+    final fotos = <MapEntry<String, String>>[];
+    campos.forEach((campo, titulo) {
+      final url = (data[campo] ?? '').toString().trim();
+      if (url.startsWith('http')) fotos.add(MapEntry(titulo, url));
+    });
+
+    if (fotos.isEmpty) {
+      if (!mostrarVacio) return const SizedBox.shrink();
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 6),
+        child: Text('Este viaje no tiene fotos de tablero ni de entrega.',
+            style: TextStyle(color: Colors.white54, fontSize: 12)),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: fotos.map((foto) {
+          return GestureDetector(
+            onTap: () => _verImagenCompleta(context, foto.value, foto.key),
+            child: SizedBox(
+              width: 130,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.network(
+                      foto.value,
+                      width: 130,
+                      height: 95,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        width: 130,
+                        height: 95,
+                        color: Colors.black26,
+                        child: const Icon(Icons.broken_image, color: Colors.white54),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(foto.key,
+                      style: const TextStyle(fontSize: 10.5, color: Colors.white70)),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
 }
 
 class AdminHomeScreen extends StatefulWidget {
@@ -288,30 +502,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         selectedIndex: _currentIndex,
         onDestinationSelected: (i) => setState(() => _currentIndex = i),
         destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.add_road),
-            label: 'Asignar',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.table_chart_outlined),
-            label: 'Concentrado',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.history),
-            label: 'Historial',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.picture_as_pdf_outlined),
-            label: 'PDF',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.local_shipping_outlined),
-            label: 'Unidades',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.group_outlined),
-            label: 'Usuarios',
-          ),
+          NavigationDestination(icon: Icon(Icons.add_road), label: 'Asignar'),
+          NavigationDestination(icon: Icon(Icons.table_chart_outlined), label: 'Concentrado'),
+          NavigationDestination(icon: Icon(Icons.history), label: 'Historial'),
+          NavigationDestination(icon: Icon(Icons.picture_as_pdf_outlined), label: 'PDF'),
+          NavigationDestination(icon: Icon(Icons.local_shipping_outlined), label: 'Unidades'),
+          NavigationDestination(icon: Icon(Icons.group_outlined), label: 'Usuarios'),
         ],
       ),
     );
@@ -336,7 +532,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   }
 
   // --------------------------------------------------------------------------
-  // PDF 1: REPORTE ADMIN (POR SEMANA / MES / RANGO)
+  // PDF 1: REPORTE ADMIN (INCLUYE HORAS + RENDIMIENTO DE COMBUSTIBLE)
   // --------------------------------------------------------------------------
   Future<void> _exportarPdfAdminDetallado(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> viajes,
@@ -352,6 +548,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     double totalIngresosChofer = 0;
     double totalUtilidad = 0;
     double totalPagosChofer = 0;
+    double totalKm = 0;
+    double totalLitros = 0;
 
     final resumenRows = <List<String>>[];
     final bloquesViaje = <pw.Widget>[];
@@ -371,6 +569,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final pagoChofer = _pagoDeViaje(data, porcentajeComisionChofer);
 
       final gastosViaje = gastosMap[d.id] ?? const [];
+      final rend = _calcularRendimiento(data, gastos: gastosViaje);
+      final horas = _calcularHorasAdmin(data, DateTime.now());
+      final rendStr = rend.kmPorLitro != null
+          ? '${rend.kmPorLitro!.toStringAsFixed(2)} km/L'
+          : '-';
+
       double ingresosViaje = 0;
       double egresosViaje = 0;
 
@@ -400,14 +604,16 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       totalIngresosChofer += ingresosViaje;
       totalUtilidad += utilidad;
       totalPagosChofer += pagoChofer;
+      totalKm += rend.kmRecorridos;
+      totalLitros += rend.litros;
 
       resumenRows.add([
         folio,
         fechaStr,
         ruta,
         chofer,
+        rendStr,
         _currency.format(flete),
-        _currency.format(casetas),
         _currency.format(egresosViaje),
         _currency.format(utilidad),
         '${margen.toStringAsFixed(1)}%',
@@ -420,10 +626,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             pw.Expanded(
               child: pw.Text(
                 '$folio  |  $fechaStr  |  $ruta',
-                style: pw.TextStyle(
-                  fontWeight: pw.FontWeight.bold,
-                  fontSize: 10,
-                ),
+                style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
               ),
             ),
             pw.Text(
@@ -438,18 +641,19 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         ),
         pw.SizedBox(height: 2),
         pw.Text(
-          'Cliente: $cliente  |  Operador: $chofer  |  Flete: ${_currency.format(flete)}  |  Casetas: ${_currency.format(casetas)}  |  Ingresos chofer: ${_currency.format(ingresosViaje)}  |  Egresos comprobados: ${_currency.format(egresosViaje)}  |  Comisión: ${_currency.format(pagoChofer)}',
-          style: const pw.TextStyle(fontSize: 8.2, color: PdfColors.grey800),
+          'Cliente: $cliente  |  Operador: $chofer  |  Km: ${rend.kmRecorridos.toStringAsFixed(1)}  |  Litros: ${rend.litros.toStringAsFixed(1)}  |  Rend: $rendStr  |  Horas (Ida/Reg/Desc): ${_fmtHoras(horas.ida)} / ${_fmtHoras(horas.regreso)} / ${_fmtHoras(horas.descanso)}',
+          style: const pw.TextStyle(fontSize: 8.0, color: PdfColors.grey800),
+        ),
+        pw.Text(
+          'Flete: ${_currency.format(flete)}  |  Casetas: ${_currency.format(casetas)}  |  Ingresos ch.: ${_currency.format(ingresosViaje)}  |  Egresos: ${_currency.format(egresosViaje)}  |  Comisión: ${_currency.format(pagoChofer)}',
+          style: const pw.TextStyle(fontSize: 8.0, color: PdfColors.grey700),
         ),
         if (detalleRows.isNotEmpty) ...[
           pw.SizedBox(height: 6),
           pw.TableHelper.fromTextArray(
             headers: const ['Tipo', 'Concepto', 'Persona', 'Forma', 'Monto'],
             data: detalleRows,
-            headerStyle: pw.TextStyle(
-              fontWeight: pw.FontWeight.bold,
-              fontSize: 8,
-            ),
+            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8),
             cellStyle: const pw.TextStyle(fontSize: 8),
             cellAlignments: {4: pw.Alignment.centerRight},
           ),
@@ -470,6 +674,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
     final margenGlobal =
         totalFlete > 0 ? (totalUtilidad / totalFlete) * 100 : 0.0;
+    final rendGlobal =
+        (totalKm > 0 && totalLitros > 0) ? '${(totalKm / totalLitros).toStringAsFixed(2)} km/L' : '-';
 
     doc.addPage(
       pw.MultiPage(
@@ -493,17 +699,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               'Fecha',
               'Ruta',
               'Operador',
+              'Rend.',
               'Flete',
-              'Casetas',
               'Egresos',
               'Utilidad',
               'Margen',
             ],
             data: resumenRows,
-            headerStyle: pw.TextStyle(
-              fontWeight: pw.FontWeight.bold,
-              fontSize: 8.5,
-            ),
+            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5),
             cellStyle: const pw.TextStyle(fontSize: 8),
             cellAlignments: {
               4: pw.Alignment.centerRight,
@@ -523,54 +726,24 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             child: pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
-                pw.Text(
-                  'Fletes: ${_currency.format(totalFlete)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 8.8,
-                  ),
-                ),
-                pw.Text(
-                  'Casetas: ${_currency.format(totalCasetas)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 8.8,
-                  ),
-                ),
-                pw.Text(
-                  'Ingresos ch.: ${_currency.format(totalIngresosChofer)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 8.8,
-                  ),
-                ),
-                pw.Text(
-                  'Egresos: ${_currency.format(totalGastos)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 8.8,
-                  ),
-                ),
-                pw.Text(
-                  'Utilidad: ${_currency.format(totalUtilidad)} (${margenGlobal.toStringAsFixed(1)}%)',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 8.8,
-                  ),
-                ),
-                pw.Text(
-                  'Comisiones: ${_currency.format(totalPagosChofer)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 8.8,
-                  ),
-                ),
+                pw.Text('Fletes: ${_currency.format(totalFlete)}',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5)),
+                pw.Text('Casetas: ${_currency.format(totalCasetas)}',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5)),
+                pw.Text('Egresos: ${_currency.format(totalGastos)}',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5)),
+                pw.Text('Utilidad: ${_currency.format(totalUtilidad)} (${margenGlobal.toStringAsFixed(1)}%)',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5)),
+                pw.Text('Comisiones: ${_currency.format(totalPagosChofer)}',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5)),
+                pw.Text('Rend. global: $rendGlobal',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5)),
               ],
             ),
           ),
           pw.SizedBox(height: 14),
           pw.Text(
-            'DESGLOSE DE INGRESOS Y EGRESOS POR VIAJE',
+            'DESGLOSE DE INGRESOS, EGRESOS, HORAS Y RENDIMIENTO POR VIAJE',
             style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
           ),
           pw.SizedBox(height: 6),
@@ -587,7 +760,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   }
 
   // --------------------------------------------------------------------------
-  // PDF 2: LIQUIDACIÓN OPERADOR (SOLO COMISIÓN + TODOS LOS INGRESOS Y EGRESOS)
+  // PDF 2: LIQUIDACIÓN OPERADOR
   // --------------------------------------------------------------------------
   Future<void> _exportarPdfOperador(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> viajes,
@@ -599,8 +772,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         ? viajes
         : viajes
             .where((d) =>
-                (d.data()['driverName'] ?? 'Sin asignar').toString() ==
-                driverFilter)
+                (d.data()['driverName'] ?? 'Sin asignar').toString() == driverFilter)
             .toList();
 
     final gastosMap = await _cargarGastosPorViaje(filtrados);
@@ -622,6 +794,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final ruta = (data['origenDestino'] ?? '-').toString();
       final chofer = (data['driverName'] ?? 'Sin asignar').toString();
       final pagoChofer = _pagoDeViaje(data, porcentajeComisionChofer);
+      final horas = _calcularHorasAdmin(data, DateTime.now());
 
       double ingresosViaje = 0;
       double egresosViaje = 0;
@@ -656,10 +829,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             pw.Expanded(
               child: pw.Text(
                 '$folio  |  $fechaStr  |  $ruta${driverFilter == null ? ' ($chofer)' : ''}',
-                style: pw.TextStyle(
-                  fontWeight: pw.FontWeight.bold,
-                  fontSize: 10,
-                ),
+                style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
               ),
             ),
             pw.Text(
@@ -674,18 +844,15 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         ),
         pw.SizedBox(height: 2),
         pw.Text(
-          'Ingresos recibidos: ${_currency.format(ingresosViaje)}  |  Egresos comprobados: ${_currency.format(egresosViaje)}  |  Saldo: ${_currency.format(saldoComprobar)}',
-          style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800),
+          'Ingresos: ${_currency.format(ingresosViaje)}  |  Egresos: ${_currency.format(egresosViaje)}  |  Saldo: ${_currency.format(saldoComprobar)}  |  Horas (Ida/Reg/Desc): ${_fmtHoras(horas.ida)} / ${_fmtHoras(horas.regreso)} / ${_fmtHoras(horas.descanso)}',
+          style: const pw.TextStyle(fontSize: 8.2, color: PdfColors.grey800),
         ),
         if (detalleRows.isNotEmpty) ...[
           pw.SizedBox(height: 5),
           pw.TableHelper.fromTextArray(
             headers: const ['Tipo', 'Concepto', 'Forma', 'Monto'],
             data: detalleRows,
-            headerStyle: pw.TextStyle(
-              fontWeight: pw.FontWeight.bold,
-              fontSize: 8,
-            ),
+            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8),
             cellStyle: const pw.TextStyle(fontSize: 8),
             cellAlignments: {3: pw.Alignment.centerRight},
           ),
@@ -739,33 +906,17 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                pw.Text(
-                  'RESUMEN DE LIQUIDACIÓN',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 11,
-                  ),
-                ),
+                pw.Text('RESUMEN DE LIQUIDACIÓN',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 11)),
                 pw.SizedBox(height: 6),
-                pw.Text(
-                  'Comisiones del periodo: ${_currency.format(totalComisiones)}',
-                ),
-                pw.Text(
-                  'Total ingresos/anticipos recibidos: ${_currency.format(totalIngresos)}',
-                ),
-                pw.Text(
-                  'Total egresos/gastos comprobados: ${_currency.format(totalEgresos)}',
-                ),
-                pw.Text(
-                  'Saldo de anticipos (Ingresos - Egresos): ${_currency.format(saldoGastos)}',
-                ),
+                pw.Text('Comisiones del periodo: ${_currency.format(totalComisiones)}'),
+                pw.Text('Total ingresos/anticipos recibidos: ${_currency.format(totalIngresos)}'),
+                pw.Text('Total egresos/gastos comprobados: ${_currency.format(totalEgresos)}'),
+                pw.Text('Saldo de anticipos (Ingresos - Egresos): ${_currency.format(saldoGastos)}'),
                 pw.Divider(),
                 pw.Text(
                   'NETO A LIQUIDAR AL OPERADOR: ${_currency.format(netoOperador)}',
-                  style: pw.TextStyle(
-                    fontWeight: pw.FontWeight.bold,
-                    fontSize: 12,
-                  ),
+                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12),
                 ),
               ],
             ),
@@ -778,20 +929,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 children: [
                   pw.Container(width: 180, height: 1, color: PdfColors.black),
                   pw.SizedBox(height: 4),
-                  pw.Text(
-                    'Firma Administración',
-                    style: const pw.TextStyle(fontSize: 9),
-                  ),
+                  pw.Text('Firma Administración', style: const pw.TextStyle(fontSize: 9)),
                 ],
               ),
               pw.Column(
                 children: [
                   pw.Container(width: 180, height: 1, color: PdfColors.black),
                   pw.SizedBox(height: 4),
-                  pw.Text(
-                    'Firma Operador (Recibí)',
-                    style: const pw.TextStyle(fontSize: 9),
-                  ),
+                  pw.Text('Firma Operador (Recibí)', style: const pw.TextStyle(fontSize: 9)),
                 ],
               ),
             ],
@@ -807,6 +952,135 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     await Printing.sharePdf(
       bytes: bytes,
       filename: 'operador_${safeName}_${periodo.nombreArchivo}.pdf',
+    );
+  }
+}
+
+// ============================================================================
+// CHIP ANIMADO DE ESTADO + HORAS + RENDIMIENTO (REUTILIZABLE)
+// ============================================================================
+class _ResumenOperativoChip extends StatefulWidget {
+  final Map<String, dynamic> data;
+  final List<Map<String, dynamic>>? gastos;
+
+  const _ResumenOperativoChip({
+    required this.data,
+    this.gastos,
+  });
+
+  @override
+  State<_ResumenOperativoChip> createState() => _ResumenOperativoChipState();
+}
+
+class _ResumenOperativoChipState extends State<_ResumenOperativoChip>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 950),
+    )..repeat(reverse: true);
+    _ticker = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final etapa = _EtapaAdmin.fromData(widget.data);
+    final horas = _calcularHorasAdmin(widget.data, DateTime.now());
+    final rend = _calcularRendimiento(
+      widget.data,
+      gastos: widget.gastos ?? const [],
+    );
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        AnimatedBuilder(
+          animation: _pulseCtrl,
+          builder: (context, _) {
+            final scale = etapa.esPausa ? (0.96 + _pulseCtrl.value * 0.06) : 1.0;
+            return Transform.scale(
+              scale: scale,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: etapa.color.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: etapa.color.withValues(alpha: etapa.esPausa ? 0.9 : 0.5),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(etapa.icon, size: 12, color: etapa.color),
+                    const SizedBox(width: 4),
+                    Text(
+                      etapa.label.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: etapa.color,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        _miniTag(
+          Icons.schedule,
+          'Ida ${_fmtHoras(horas.ida)} • Reg ${_fmtHoras(horas.regreso)} • Desc ${_fmtHoras(horas.descanso)}',
+          Colors.white70,
+        ),
+        if (rend.kmRecorridos > 0 || rend.litros > 0)
+          _miniTag(
+            Icons.local_gas_station,
+            rend.kmPorLitro != null
+                ? '${rend.kmPorLitro!.toStringAsFixed(2)} km/L (${rend.kmRecorridos.toStringAsFixed(0)} km / ${rend.litros.toStringAsFixed(1)} L)'
+                : '${rend.kmRecorridos.toStringAsFixed(0)} km • ${rend.litros.toStringAsFixed(1)} L',
+            rend.kmPorLitro != null ? Colors.greenAccent : Colors.amberAccent,
+          ),
+      ],
+    );
+  }
+
+  Widget _miniTag(IconData icon, String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black26,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 10.5, color: color, fontWeight: FontWeight.w500),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -838,11 +1112,7 @@ class _PeriodoSelectorBar extends StatelessWidget {
     final fin = DateTime(picked.end.year, picked.end.month, picked.end.day)
         .add(const Duration(days: 1));
     onChanged(
-      _PeriodoFiltro(
-        modo: _ModoPeriodo.rango,
-        inicio: ini,
-        finExclusivo: fin,
-      ),
+      _PeriodoFiltro(modo: _ModoPeriodo.rango, inicio: ini, finExclusivo: fin),
     );
   }
 
@@ -903,10 +1173,7 @@ class _PeriodoSelectorBar extends StatelessWidget {
                     children: [
                       Text(
                         periodo.etiqueta,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13.5,
-                        ),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
                       ),
                       const Text(
                         'Toca para elegir rango de fechas',
@@ -930,7 +1197,7 @@ class _PeriodoSelectorBar extends StatelessWidget {
 }
 
 // ============================================================================
-// 1. CREAR Y ASIGNAR VIAJE (FOLIO AUTOINCREMENTAL + COMISIÓN EDITABLE)
+// 1. CREAR Y ASIGNAR VIAJE
 // ============================================================================
 class _CrearViajeTab extends StatefulWidget {
   final CollectionReference<Map<String, dynamic>> viajesCol;
@@ -972,10 +1239,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
   bool _pagoManual = false;
 
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _counterStream =
-      FirebaseFirestore.instance
-          .collection('config_truck')
-          .doc('counters')
-          .snapshots();
+      FirebaseFirestore.instance.collection('config_truck').doc('counters').snapshots();
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _driversStream =
       widget.usersCol.where('role', isEqualTo: 'chofer').snapshots();
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _vehiclesStream =
@@ -1016,22 +1280,17 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
         _selectedDriverId == null ||
         _selectedVehicleId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Completa origen, destino, chofer y unidad.'),
-        ),
+        const SnackBar(content: Text('Completa origen, destino, chofer y unidad.')),
       );
       return;
     }
-
     if (flete == null ||
         casetas == null ||
         comisionPct == null ||
         pagoChofer == null ||
         flete <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Revisa los montos: Ingreso Flete debe ser mayor a 0.'),
-        ),
+        const SnackBar(content: Text('Revisa los montos: Ingreso Flete debe ser mayor a 0.')),
       );
       return;
     }
@@ -1043,8 +1302,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
 
       final folio = await db.runTransaction<String>((tx) async {
         final counterSnap = await tx.get(counterRef);
-        final last =
-            ((counterSnap.data()?['lastViajeSeq'] ?? 0) as num).toInt();
+        final last = ((counterSnap.data()?['lastViajeSeq'] ?? 0) as num).toInt();
         var next = last;
         late String nuevoFolio;
         late DocumentReference<Map<String, dynamic>> viajeRef;
@@ -1056,10 +1314,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
 
         tx.set(
           counterRef,
-          {
-            'lastViajeSeq': next,
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
+          {'lastViajeSeq': next, 'updatedAt': FieldValue.serverTimestamp()},
           SetOptions(merge: true),
         );
 
@@ -1074,8 +1329,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
           'driverId': _selectedDriverId,
           'driverName': _selectedDriverName ?? '',
           'vehicleId': _selectedVehicleId,
-          'unidadChofer':
-              '${_selectedVehicleLabel ?? ''} - ${_selectedDriverName ?? ''}',
+          'unidadChofer': '${_selectedVehicleLabel ?? ''} - ${_selectedDriverName ?? ''}',
           'ingresoFlete': flete,
           'casetas': casetas,
           'totalCobrar': flete + casetas,
@@ -1086,6 +1340,12 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
           'pagoChofer': pagoChofer,
           'pagado': false,
           'status': 'pendiente',
+          'etapaActual': 'asignado',
+          'tramosEtapas': [],
+          'horasIdaMin': 0,
+          'horasRegresoMin': 0,
+          'horasDescansoMin': 0,
+          'litrosDiesel': 0.0,
           'notasAdmin': _notasCtrl.text.trim(),
           'createdBy': widget.adminUid,
           'createdAt': FieldValue.serverTimestamp(),
@@ -1130,11 +1390,8 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
                 child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
                   stream: _counterStream,
                   builder: (context, snap) {
-                    final last =
-                        ((snap.data?.data()?['lastViajeSeq'] ?? 0) as num)
-                            .toInt();
-                    final nextFolio =
-                        'VJ-${(last + 1).toString().padLeft(3, '0')}';
+                    final last = ((snap.data?.data()?['lastViajeSeq'] ?? 0) as num).toInt();
+                    final nextFolio = 'VJ-${(last + 1).toString().padLeft(3, '0')}';
                     return InputDecorator(
                       decoration: const InputDecoration(
                         labelText: 'Próximo Folio (Auto)',
@@ -1204,8 +1461,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
             stream: _vehiclesStream,
             builder: (context, snap) {
               final docs = snap.data?.docs ?? [];
-              final vehicles =
-                  docs.map(Vehicle.fromDoc).where((v) => v.active).toList();
+              final vehicles = docs.map(Vehicle.fromDoc).where((v) => v.active).toList();
               return DropdownButtonFormField<String>(
                 initialValue: vehicles.any((v) => v.id == _selectedVehicleId)
                     ? _selectedVehicleId
@@ -1215,12 +1471,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
                   border: OutlineInputBorder(),
                 ),
                 items: vehicles
-                    .map(
-                      (v) => DropdownMenuItem(
-                        value: v.id,
-                        child: Text(v.displayName),
-                      ),
-                    )
+                    .map((v) => DropdownMenuItem(value: v.id, child: Text(v.displayName)))
                     .toList(),
                 onChanged: (val) {
                   if (val == null) return;
@@ -1239,20 +1490,14 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
               Expanded(
                 child: TextField(
                   controller: _origenCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Origen',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(labelText: 'Origen', border: OutlineInputBorder()),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: TextField(
                   controller: _destinoCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Destino',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(labelText: 'Destino', border: OutlineInputBorder()),
                 ),
               ),
             ],
@@ -1260,10 +1505,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
           const SizedBox(height: 12),
           TextField(
             controller: _clienteCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Cliente',
-              border: OutlineInputBorder(),
-            ),
+            decoration: const InputDecoration(labelText: 'Cliente', border: OutlineInputBorder()),
           ),
           const SizedBox(height: 12),
           Row(
@@ -1271,8 +1513,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
               Expanded(
                 child: TextField(
                   controller: _fleteCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: _decimalFormatters,
                   onChanged: (_) => setState(_recalcularPagoChofer),
                   decoration: const InputDecoration(
@@ -1286,8 +1527,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
               Expanded(
                 child: TextField(
                   controller: _casetasCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: _decimalFormatters,
                   onChanged: (_) => setState(() {}),
                   decoration: const InputDecoration(
@@ -1311,8 +1551,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
                 width: 130,
                 child: TextField(
                   controller: _comisionPctCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: _decimalFormatters,
                   onChanged: (_) {
                     setState(() {
@@ -1331,8 +1570,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
               Expanded(
                 child: TextField(
                   controller: _pagoChoferCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: _decimalFormatters,
                   onChanged: (_) => _pagoManual = true,
                   decoration: const InputDecoration(
@@ -1371,7 +1609,7 @@ class _CrearViajeTabState extends State<_CrearViajeTab> {
 }
 
 // ============================================================================
-// 2. CONCENTRADO (SEMANA / MES / RANGO + FECHA + EDITAR CASETAS + INGRESO/EGRESO)
+// 2. CONCENTRADO (ETAPA + HORAS + RENDIMIENTO + EDITAR LITROS)
 // ============================================================================
 class _ConcentradoViajesTab extends StatefulWidget {
   final CollectionReference<Map<String, dynamic>> viajesCol;
@@ -1391,9 +1629,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
   late Stream<QuerySnapshot<Map<String, dynamic>>> _stream =
       _crearStream(_periodo);
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> _crearStream(
-    _PeriodoFiltro p,
-  ) {
+  Stream<QuerySnapshot<Map<String, dynamic>>> _crearStream(_PeriodoFiltro p) {
     return widget.viajesCol
         .where('fecha', isGreaterThanOrEqualTo: Timestamp.fromDate(p.inicio))
         .where('fecha', isLessThan: Timestamp.fromDate(p.finExclusivo))
@@ -1412,18 +1648,13 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _PeriodoSelectorBar(
-          periodo: _periodo,
-          onChanged: _cambiarPeriodo,
-        ),
+        _PeriodoSelectorBar(periodo: _periodo, onChanged: _cambiarPeriodo),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: _stream,
             builder: (context, snap) {
               if (snap.hasError) {
-                return Center(
-                  child: Text('Error al cargar viajes: ${snap.error}'),
-                );
+                return Center(child: Text('Error al cargar viajes: ${snap.error}'));
               }
               if (!snap.hasData) {
                 return const Center(child: CircularProgressIndicator());
@@ -1436,8 +1667,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
               for (final d in docs) {
                 final data = d.data();
                 final total =
-                    ((data['totalCobrar'] ?? data['ingresoFlete'] ?? 0) as num)
-                        .toDouble();
+                    ((data['totalCobrar'] ?? data['ingresoFlete'] ?? 0) as num).toDouble();
                 totalFlete += total;
                 if (data['pagado'] == true) {
                   cobrado += total;
@@ -1452,10 +1682,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                     padding: const EdgeInsets.all(12),
                     child: Row(
                       children: [
-                        _KpiCard(
-                          title: 'TOTALES',
-                          value: widget.currency.format(totalFlete),
-                        ),
+                        _KpiCard(title: 'TOTALES', value: widget.currency.format(totalFlete)),
                         const SizedBox(width: 8),
                         _KpiCard(
                           title: 'COBRADO',
@@ -1474,10 +1701,8 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                   if (docs.isEmpty)
                     const Expanded(
                       child: Center(
-                        child: Text(
-                          'Sin viajes en este periodo.',
-                          style: TextStyle(color: Colors.white60),
-                        ),
+                        child: Text('Sin viajes en este periodo.',
+                            style: TextStyle(color: Colors.white60)),
                       ),
                     )
                   else
@@ -1491,60 +1716,64 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                           final ruta = (d['origenDestino'] ?? '-').toString();
                           final fechaTs = d['fecha'] as Timestamp?;
                           final fechaStr = fechaTs != null
-                              ? DateFormat('dd/MM/yyyy')
-                                  .format(fechaTs.toDate())
+                              ? DateFormat('dd/MM/yyyy').format(fechaTs.toDate())
                               : '-';
-                          final status = (d['status'] ?? 'pendiente').toString();
-                          final flete =
-                              ((d['ingresoFlete'] ?? 0) as num).toDouble();
-                          final casetas =
-                              ((d['casetas'] ?? 0) as num).toDouble();
-                          final ingresos =
-                              ((d['totalIngresos'] ?? 0) as num).toDouble();
-                          final gastos =
-                              ((d['totalGastos'] ?? 0) as num).toDouble();
+                          final flete = ((d['ingresoFlete'] ?? 0) as num).toDouble();
+                          final casetas = ((d['casetas'] ?? 0) as num).toDouble();
+                          final ingresos = ((d['totalIngresos'] ?? 0) as num).toDouble();
+                          final gastos = ((d['totalGastos'] ?? 0) as num).toDouble();
                           final saldoPorComprobar = ingresos - gastos;
                           final pagoChofer = _pagoDeViaje(d, 0.15);
                           final utilidad = flete - gastos;
                           final pagado = d['pagado'] == true;
 
                           return Card(
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            child: ListTile(
-                              title: Text('$folio • $ruta'),
-                              subtitle: Text(
-                                'Fecha: $fechaStr | Cliente: ${d['cliente'] ?? '-'} | ${status.toUpperCase()}\n'
-                                'Flete: ${widget.currency.format(flete)} | Casetas: ${widget.currency.format(casetas)} | '
-                                'Utilidad: ${widget.currency.format(utilidad)}\n'
-                                'Ingresos ch.: ${widget.currency.format(ingresos)} | Egresos: ${widget.currency.format(gastos)} | '
-                                'Saldo: ${widget.currency.format(saldoPorComprobar)} | Chofer: ${widget.currency.format(pagoChofer)}',
-                              ),
-                              isThreeLine: true,
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: 'Editar casetas / comisión chofer',
-                                    icon: const Icon(
-                                      Icons.edit_note,
-                                      color: Color(0xFFF97316),
+                            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => _abrirDialogoMovimientos(context, doc),
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '$folio • $ruta',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 15,
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Editar casetas / comisión / litros',
+                                          icon: const Icon(Icons.edit_note, color: Color(0xFFF97316)),
+                                          onPressed: () => _editarViajeFinanzas(context, doc),
+                                        ),
+                                        Switch(
+                                          value: pagado,
+                                          activeThumbColor: const Color(0xFFF97316),
+                                          onChanged: (v) => doc.reference.update({'pagado': v}),
+                                        ),
+                                      ],
                                     ),
-                                    onPressed: () =>
-                                        _editarViajeFinanzas(context, doc),
-                                  ),
-                                  Switch(
-                                    value: pagado,
-                                    activeThumbColor: const Color(0xFFF97316),
-                                    onChanged: (v) =>
-                                        doc.reference.update({'pagado': v}),
-                                  ),
-                                ],
+                                    _ResumenOperativoChip(data: d),
+                                    _FotosViaje(data: d),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Fecha: $fechaStr | Cliente: ${d['cliente'] ?? '-'} | Chofer: ${d['driverName'] ?? '-'}\n'
+                                      'Flete: ${widget.currency.format(flete)} | Casetas: ${widget.currency.format(casetas)} | '
+                                      'Utilidad: ${widget.currency.format(utilidad)}\n'
+                                      'Ingresos ch.: ${widget.currency.format(ingresos)} | Egresos: ${widget.currency.format(gastos)} | '
+                                      'Saldo: ${widget.currency.format(saldoPorComprobar)} | Chofer: ${widget.currency.format(pagoChofer)}',
+                                      style: const TextStyle(fontSize: 12, color: Colors.white70),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              onTap: () =>
-                                  _abrirDialogoMovimientos(context, doc),
                             ),
                           );
                         },
@@ -1574,6 +1803,9 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
     final pagoCtrl = TextEditingController(
       text: _pagoDeViaje(d, 0.15).toStringAsFixed(2),
     );
+    final litrosCtrl = TextEditingController(
+      text: ((d['litrosDiesel'] ?? 0) as num).toString(),
+    );
 
     showDialog(
       context: context,
@@ -1588,8 +1820,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
               const SizedBox(height: 10),
               TextField(
                 controller: casetasCtrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: _decimalFormatters,
                 decoration: const InputDecoration(
                   labelText: 'Casetas (\$)',
@@ -1600,8 +1831,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
               const SizedBox(height: 10),
               TextField(
                 controller: pctCtrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: _decimalFormatters,
                 decoration: const InputDecoration(
                   labelText: 'Comisión (%)',
@@ -1616,8 +1846,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
               const SizedBox(height: 10),
               TextField(
                 controller: pagoCtrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: _decimalFormatters,
                 decoration: const InputDecoration(
                   labelText: 'Pago Chofer (\$)',
@@ -1625,14 +1854,22 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                   border: OutlineInputBorder(),
                 ),
               ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: litrosCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: _decimalFormatters,
+                decoration: const InputDecoration(
+                  labelText: 'Litros diésel cargados (para km/L)',
+                  suffixText: 'L',
+                  border: OutlineInputBorder(),
+                ),
+              ),
             ],
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFF97316),
@@ -1642,7 +1879,8 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
               final casetas = _leerMonto(casetasCtrl.text);
               final pct = _leerMonto(pctCtrl.text);
               final pago = _leerMonto(pagoCtrl.text);
-              if (casetas == null || pct == null || pago == null || pct > 100) {
+              final litros = _leerMonto(litrosCtrl.text);
+              if (casetas == null || pct == null || pago == null || litros == null || pct > 100) {
                 return;
               }
               try {
@@ -1651,6 +1889,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                   'totalCobrar': flete + casetas,
                   'comisionChoferPct': pct,
                   'pagoChofer': pago,
+                  'litrosDiesel': litros,
                 });
                 if (ctx.mounted) Navigator.pop(ctx);
               } catch (e) {
@@ -1678,7 +1917,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
     final personaCtrl = TextEditingController(text: choferDefault);
     final montoCtrl = TextEditingController();
     String formaPago = 'Transferencia';
-    String tipo = 'aportacion'; // 'aportacion' = Ingreso/Anticipo, 'gasto' = Egreso
+    String tipo = 'aportacion';
     bool guardando = false;
     final movimientosStream = viajeDoc.reference
         .collection('gastos_truck')
@@ -1701,17 +1940,10 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                   DropdownButtonFormField<String>(
                     initialValue: tipo,
                     items: const [
-                      DropdownMenuItem(
-                        value: 'aportacion',
-                        child: Text('Ingreso / Anticipo al chofer'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'gasto',
-                        child: Text('Egreso / Gasto comprobado'),
-                      ),
+                      DropdownMenuItem(value: 'aportacion', child: Text('Ingreso / Anticipo al chofer')),
+                      DropdownMenuItem(value: 'gasto', child: Text('Egreso / Gasto comprobado')),
                     ],
-                    onChanged: (v) =>
-                        setModalState(() => tipo = v ?? 'aportacion'),
+                    onChanged: (v) => setModalState(() => tipo = v ?? 'aportacion'),
                     decoration: const InputDecoration(
                       labelText: 'Tipo de movimiento',
                       border: OutlineInputBorder(),
@@ -1723,10 +1955,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                       Expanded(
                         child: TextField(
                           controller: personaCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Persona',
-                            border: OutlineInputBorder(),
-                          ),
+                          decoration: const InputDecoration(labelText: 'Persona', border: OutlineInputBorder()),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -1734,26 +1963,12 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                         child: DropdownButtonFormField<String>(
                           initialValue: formaPago,
                           items: const [
-                            DropdownMenuItem(
-                              value: 'Transferencia',
-                              child: Text('Transferencia'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'Efectivo',
-                              child: Text('Efectivo'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'Tarjeta / TAG',
-                              child: Text('Tarjeta / TAG'),
-                            ),
+                            DropdownMenuItem(value: 'Transferencia', child: Text('Transferencia')),
+                            DropdownMenuItem(value: 'Efectivo', child: Text('Efectivo')),
+                            DropdownMenuItem(value: 'Tarjeta / TAG', child: Text('Tarjeta / TAG')),
                           ],
-                          onChanged: (v) => setModalState(
-                            () => formaPago = v ?? 'Transferencia',
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Forma',
-                            border: OutlineInputBorder(),
-                          ),
+                          onChanged: (v) => setModalState(() => formaPago = v ?? 'Transferencia'),
+                          decoration: const InputDecoration(labelText: 'Forma', border: OutlineInputBorder()),
                         ),
                       ),
                     ],
@@ -1765,7 +1980,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                         child: TextField(
                           controller: conceptoCtrl,
                           decoration: const InputDecoration(
-                            labelText: 'Concepto (Diésel, Casetas...)',
+                            labelText: 'Concepto (ej. Diésel 120 L)',
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -1775,9 +1990,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                         width: 120,
                         child: TextField(
                           controller: montoCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           inputFormatters: _decimalFormatters,
                           decoration: const InputDecoration(
                             labelText: 'Monto',
@@ -1800,8 +2013,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                         for (final g in gDocs) {
                           final gd = g.data();
                           final m = ((gd['monto'] ?? 0) as num).toDouble();
-                          if ((gd['tipo'] ?? 'gasto').toString() ==
-                              'aportacion') {
+                          if ((gd['tipo'] ?? 'gasto').toString() == 'aportacion') {
                             sumIngresos += m;
                           } else {
                             sumEgresos += m;
@@ -1819,33 +2031,14 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text(
-                                    'Ing: ${widget.currency.format(sumIngresos)}',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: Colors.greenAccent,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  Text(
-                                    'Egr: ${widget.currency.format(sumEgresos)}',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: Colors.amberAccent,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  Text(
-                                    'Saldo: ${widget.currency.format(saldo)}',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
+                                  Text('Ing: ${widget.currency.format(sumIngresos)}',
+                                      style: const TextStyle(fontSize: 11.5, color: Colors.greenAccent, fontWeight: FontWeight.w600)),
+                                  Text('Egr: ${widget.currency.format(sumEgresos)}',
+                                      style: const TextStyle(fontSize: 11.5, color: Colors.amberAccent, fontWeight: FontWeight.w600)),
+                                  Text('Saldo: ${widget.currency.format(saldo)}',
+                                      style: const TextStyle(fontSize: 11.5, color: Colors.white, fontWeight: FontWeight.bold)),
                                 ],
                               ),
                             ),
@@ -1853,76 +2046,53 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                             Expanded(
                               child: gDocs.isEmpty
                                   ? const Center(
-                                      child: Text(
-                                        'Sin movimientos registrados.',
-                                        style: TextStyle(color: Colors.white54),
-                                      ),
+                                      child: Text('Sin movimientos registrados.',
+                                          style: TextStyle(color: Colors.white54)),
                                     )
                                   : ListView.builder(
                                       itemCount: gDocs.length,
                                       itemBuilder: (_, idx) {
                                         final gd = gDocs[idx].data();
-                                        final esIngreso =
-                                            (gd['tipo'] ?? 'gasto').toString() ==
-                                                'aportacion';
-                                        final monto = ((gd['monto'] ?? 0) as num)
-                                            .toDouble();
+                                        final esIngreso = (gd['tipo'] ?? 'gasto').toString() == 'aportacion';
+                                        final monto = ((gd['monto'] ?? 0) as num).toDouble();
                                         final imgUrl = _urlComprobante(gd);
                                         return ListTile(
                                           dense: true,
                                           contentPadding: EdgeInsets.zero,
                                           leading: imgUrl != null
                                               ? GestureDetector(
-                                                  onTap: () =>
-                                                      _verImagenCompleta(
+                                                  onTap: () => _verImagenCompleta(
                                                     context,
                                                     imgUrl,
                                                     '${gd['concepto'] ?? 'Comprobante'}',
                                                   ),
                                                   child: ClipRRect(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                      6,
-                                                    ),
+                                                    borderRadius: BorderRadius.circular(6),
                                                     child: Image.network(
                                                       imgUrl,
                                                       width: 40,
                                                       height: 40,
                                                       fit: BoxFit.cover,
-                                                      errorBuilder:
-                                                          (_, __, ___) =>
-                                                              const Icon(
-                                                        Icons.broken_image,
-                                                      ),
+                                                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image),
                                                     ),
                                                   ),
                                                 )
                                               : Icon(
-                                                  esIngreso
-                                                      ? Icons.arrow_downward
-                                                      : Icons.arrow_upward,
+                                                  esIngreso ? Icons.arrow_downward : Icons.arrow_upward,
                                                   size: 20,
-                                                  color: esIngreso
-                                                      ? Colors.greenAccent
-                                                      : const Color(0xFFF97316),
+                                                  color: esIngreso ? Colors.greenAccent : const Color(0xFFF97316),
                                                 ),
-                                          title: Text(
-                                            '${gd['concepto'] ?? '-'} (${gd['formaPago'] ?? '-'})',
-                                            style:
-                                                const TextStyle(fontSize: 13),
-                                          ),
+                                          title: Text('${gd['concepto'] ?? '-'} (${gd['formaPago'] ?? '-'})',
+                                              style: const TextStyle(fontSize: 13)),
                                           subtitle: Text(
                                             '${esIngreso ? 'Ingreso/Anticipo' : 'Egreso'} • ${gd['personaPago'] ?? '-'}',
-                                            style:
-                                                const TextStyle(fontSize: 11),
+                                            style: const TextStyle(fontSize: 11),
                                           ),
                                           trailing: Text(
                                             '${esIngreso ? '+' : '-'}${widget.currency.format(monto)}',
                                             style: TextStyle(
                                               fontWeight: FontWeight.bold,
-                                              color: esIngreso
-                                                  ? Colors.greenAccent
-                                                  : Colors.amberAccent,
+                                              color: esIngreso ? Colors.greenAccent : Colors.amberAccent,
                                             ),
                                           ),
                                         );
@@ -1939,10 +2109,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cerrar'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFF97316),
@@ -1952,21 +2119,16 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                   ? null
                   : () async {
                       final monto = _leerMonto(montoCtrl.text) ?? 0;
-                      if (conceptoCtrl.text.trim().isEmpty || monto <= 0) {
-                        return;
-                      }
+                      if (conceptoCtrl.text.trim().isEmpty || monto <= 0) return;
                       setModalState(() => guardando = true);
                       final db = FirebaseFirestore.instance;
                       try {
                         await db.runTransaction((tx) async {
                           final snap = await tx.get(viajeDoc.reference);
                           final data = snap.data() ?? {};
-                          final ingresoFlete =
-                              ((data['ingresoFlete'] ?? 0) as num).toDouble();
-                          final ingresosActuales =
-                              ((data['totalIngresos'] ?? 0) as num).toDouble();
-                          final gastosActuales =
-                              ((data['totalGastos'] ?? 0) as num).toDouble();
+                          final ingresoFlete = ((data['ingresoFlete'] ?? 0) as num).toDouble();
+                          final ingresosActuales = ((data['totalIngresos'] ?? 0) as num).toDouble();
+                          final gastosActuales = ((data['totalGastos'] ?? 0) as num).toDouble();
 
                           final nuevosIngresos = tipo == 'aportacion'
                               ? ingresosActuales + monto
@@ -1998,9 +2160,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
                           setModalState(() => guardando = false);
                         }
                       } catch (e) {
-                        if (ctx.mounted) {
-                          setModalState(() => guardando = false);
-                        }
+                        if (ctx.mounted) setModalState(() => guardando = false);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(content: Text('No se pudo registrar: $e')),
@@ -2018,7 +2178,7 @@ class _ConcentradoViajesTabState extends State<_ConcentradoViajesTab> {
 }
 
 // ============================================================================
-// 2B. HISTORIAL BONITO (SEMANA / MES / RANGO + COMPROBANTES EN IMAGEN)
+// 2B. HISTORIAL (ETAPA + HORAS + RENDIMIENTO + COMPROBANTES)
 // ============================================================================
 class _HistorialViajesTab extends StatefulWidget {
   final CollectionReference<Map<String, dynamic>> viajesCol;
@@ -2057,18 +2217,13 @@ class _HistorialViajesTabState extends State<_HistorialViajesTab> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _PeriodoSelectorBar(
-          periodo: _periodo,
-          onChanged: _cambiarPeriodo,
-        ),
+        _PeriodoSelectorBar(periodo: _periodo, onChanged: _cambiarPeriodo),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: _stream,
             builder: (context, snap) {
               if (snap.hasError) {
-                return Center(
-                  child: Text('Error al cargar historial: ${snap.error}'),
-                );
+                return Center(child: Text('Error al cargar historial: ${snap.error}'));
               }
               if (!snap.hasData) {
                 return const Center(child: CircularProgressIndicator());
@@ -2076,10 +2231,7 @@ class _HistorialViajesTabState extends State<_HistorialViajesTab> {
               final docs = snap.data!.docs;
               if (docs.isEmpty) {
                 return const Center(
-                  child: Text(
-                    'No hay viajes en este periodo.',
-                    style: TextStyle(color: Colors.white60),
-                  ),
+                  child: Text('No hay viajes en este periodo.', style: TextStyle(color: Colors.white60)),
                 );
               }
               return ListView.builder(
@@ -2098,19 +2250,15 @@ class _HistorialViajesTabState extends State<_HistorialViajesTab> {
                   final chofer = (d['driverName'] ?? 'Sin asignar').toString();
                   final flete = ((d['ingresoFlete'] ?? 0) as num).toDouble();
                   final casetas = ((d['casetas'] ?? 0) as num).toDouble();
-                  final ingresos =
-                      ((d['totalIngresos'] ?? 0) as num).toDouble();
+                  final ingresos = ((d['totalIngresos'] ?? 0) as num).toDouble();
                   final gastos = ((d['totalGastos'] ?? 0) as num).toDouble();
                   final utilidad = flete - gastos;
                   final pagado = d['pagado'] == true;
 
                   return Card(
                     color: const Color(0xFF1E293B),
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     child: ExpansionTile(
                       leading: CircleAvatar(
                         backgroundColor: pagado
@@ -2118,20 +2266,22 @@ class _HistorialViajesTabState extends State<_HistorialViajesTab> {
                             : const Color(0xFFF97316).withValues(alpha: 0.2),
                         child: Icon(
                           pagado ? Icons.check_circle : Icons.local_shipping,
-                          color: pagado
-                              ? Colors.greenAccent
-                              : const Color(0xFFF97316),
+                          color: pagado ? Colors.greenAccent : const Color(0xFFF97316),
                         ),
                       ),
-                      title: Text(
-                        '$folio • $ruta',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      subtitle: Text(
-                        '$fechaStr | $chofer | Cliente: $cliente\n'
-                        'Flete: ${widget.currency.format(flete)} | Casetas: ${widget.currency.format(casetas)} | '
-                        'Utilidad: ${widget.currency.format(utilidad)}',
-                        style: const TextStyle(fontSize: 12),
+                      title: Text('$folio • $ruta', style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$fechaStr | $chofer | Cliente: $cliente\n'
+                            'Flete: ${widget.currency.format(flete)} | Casetas: ${widget.currency.format(casetas)} | '
+                            'Utilidad: ${widget.currency.format(utilidad)}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 6),
+                          _ResumenOperativoChip(data: d),
+                        ],
                       ),
                       childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                       children: [
@@ -2139,35 +2289,19 @@ class _HistorialViajesTabState extends State<_HistorialViajesTab> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Ingresos ch.: ${widget.currency.format(ingresos)}',
-                              style: const TextStyle(
-                                color: Colors.greenAccent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              'Egresos: ${widget.currency.format(gastos)}',
-                              style: const TextStyle(
-                                color: Colors.amberAccent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              'Saldo: ${widget.currency.format(ingresos - gastos)}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
+                            Text('Ingresos ch.: ${widget.currency.format(ingresos)}',
+                                style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.w600)),
+                            Text('Egresos: ${widget.currency.format(gastos)}',
+                                style: const TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.w600)),
+                            Text('Saldo: ${widget.currency.format(ingresos - gastos)}',
+                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                           ],
                         ),
                         const SizedBox(height: 8),
+                        _FotosViaje(data: d, mostrarVacio: true),
                         _ListaComprobantesViaje(
                           viajeRef: doc.reference,
+                          viajeData: d,
                           currency: widget.currency,
                         ),
                       ],
@@ -2185,128 +2319,130 @@ class _HistorialViajesTabState extends State<_HistorialViajesTab> {
 
 class _ListaComprobantesViaje extends StatelessWidget {
   final DocumentReference<Map<String, dynamic>> viajeRef;
+  final Map<String, dynamic> viajeData;
   final NumberFormat currency;
 
   const _ListaComprobantesViaje({
     required this.viajeRef,
+    required this.viajeData,
     required this.currency,
   });
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: viajeRef
-          .collection('gastos_truck')
-          .orderBy('fecha', descending: true)
-          .snapshots(),
+      stream: viajeRef.collection('gastos_truck').orderBy('fecha', descending: true).snapshots(),
       builder: (context, snap) {
         if (!snap.hasData) {
-          return const Padding(
-            padding: EdgeInsets.all(8),
-            child: LinearProgressIndicator(),
-          );
+          return const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator());
         }
         final docs = snap.data!.docs;
+        final gastosMaps = docs.map((d) => d.data()).toList();
+        final rend = _calcularRendimiento(viajeData, gastos: gastosMaps);
+
         if (docs.isEmpty) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 6),
-            child: Text(
-              'Sin movimientos ni comprobantes en este viaje.',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
-            ),
+            child: Text('Sin movimientos ni comprobantes en este viaje.',
+                style: TextStyle(color: Colors.white54, fontSize: 12)),
           );
         }
-        return Column(
-          children: docs.map((d) {
-            final gd = d.data();
-            final esIngreso =
-                (gd['tipo'] ?? 'gasto').toString() == 'aportacion';
-            final monto = ((gd['monto'] ?? 0) as num).toDouble();
-            final imgUrl = _urlComprobante(gd);
 
-            return Container(
-              margin: const EdgeInsets.only(top: 6),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.black26,
-                borderRadius: BorderRadius.circular(8),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (rend.kmRecorridos > 0 && rend.litros > 0)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.green.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  'Rendimiento real: ${rend.kmPorLitro!.toStringAsFixed(2)} km/L  •  ${rend.kmRecorridos.toStringAsFixed(1)} km / ${rend.litros.toStringAsFixed(1)} L diésel',
+                  style: const TextStyle(color: Colors.greenAccent, fontSize: 11.5, fontWeight: FontWeight.bold),
+                ),
               ),
-              child: Row(
-                children: [
-                  if (imgUrl != null)
-                    GestureDetector(
-                      onTap: () => _verImagenCompleta(
-                        context,
-                        imgUrl,
-                        '${gd['concepto'] ?? 'Comprobante'}',
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.network(
+            ...docs.map((d) {
+              final gd = d.data();
+              final esIngreso = (gd['tipo'] ?? 'gasto').toString() == 'aportacion';
+              final monto = ((gd['monto'] ?? 0) as num).toDouble();
+              final imgUrl = _urlComprobante(gd);
+
+              return Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.black26,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    if (imgUrl != null)
+                      GestureDetector(
+                        onTap: () => _verImagenCompleta(
+                          context,
                           imgUrl,
-                          width: 48,
-                          height: 48,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox(
+                          '${gd['concepto'] ?? 'Comprobante'}',
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Image.network(
+                            imgUrl,
                             width: 48,
                             height: 48,
-                            child: Icon(Icons.broken_image),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => const SizedBox(
+                              width: 48,
+                              height: 48,
+                              child: Icon(Icons.broken_image),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                  else
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: esIngreso
-                            ? Colors.green.withValues(alpha: 0.15)
-                            : Colors.orange.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Icon(
-                        esIngreso ? Icons.arrow_downward : Icons.receipt_long,
-                        color: esIngreso
-                            ? Colors.greenAccent
-                            : const Color(0xFFF97316),
-                      ),
-                    ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${gd['concepto'] ?? '-'}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
+                      )
+                    else
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: esIngreso
+                              ? Colors.green.withValues(alpha: 0.15)
+                              : Colors.orange.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(6),
                         ),
-                        Text(
-                          '${esIngreso ? 'Ingreso / Anticipo' : 'Egreso comprobado'} • ${gd['formaPago'] ?? '-'} • ${gd['personaPago'] ?? '-'}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Colors.white60,
-                          ),
+                        child: Icon(
+                          esIngreso ? Icons.arrow_downward : Icons.receipt_long,
+                          color: esIngreso ? Colors.greenAccent : const Color(0xFFF97316),
                         ),
-                      ],
+                      ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${gd['concepto'] ?? '-'}',
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                          Text(
+                            '${esIngreso ? 'Ingreso / Anticipo' : 'Egreso comprobado'} • ${gd['formaPago'] ?? '-'} • ${gd['personaPago'] ?? '-'}',
+                            style: const TextStyle(fontSize: 11, color: Colors.white60),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Text(
-                    '${esIngreso ? '+' : '-'}${currency.format(monto)}',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: esIngreso
-                          ? Colors.greenAccent
-                          : Colors.amberAccent,
+                    Text(
+                      '${esIngreso ? '+' : '-'}${currency.format(monto)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: esIngreso ? Colors.greenAccent : Colors.amberAccent,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            );
-          }).toList(),
+                  ],
+                ),
+              );
+            }),
+          ],
         );
       },
     );
@@ -2317,11 +2453,7 @@ class _KpiCard extends StatelessWidget {
   final String title;
   final String value;
   final Color color;
-  const _KpiCard({
-    required this.title,
-    required this.value,
-    this.color = Colors.white,
-  });
+  const _KpiCard({required this.title, required this.value, this.color = Colors.white});
 
   @override
   Widget build(BuildContext context) {
@@ -2331,15 +2463,9 @@ class _KpiCard extends StatelessWidget {
           padding: const EdgeInsets.all(10),
           child: Column(
             children: [
-              Text(
-                title,
-                style: const TextStyle(fontSize: 11, color: Colors.white60),
-              ),
+              Text(title, style: const TextStyle(fontSize: 11, color: Colors.white60)),
               const SizedBox(height: 4),
-              Text(
-                value,
-                style: TextStyle(fontWeight: FontWeight.bold, color: color),
-              ),
+              Text(value, style: TextStyle(fontWeight: FontWeight.bold, color: color)),
             ],
           ),
         ),
@@ -2382,8 +2508,7 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
   String? _selectedDriver;
   bool _exportando = false;
   _PeriodoFiltro _periodo = _PeriodoFiltro.semanaActual();
-  late Stream<QuerySnapshot<Map<String, dynamic>>> _viajesStream =
-      _crearStream(_periodo);
+  late Stream<QuerySnapshot<Map<String, dynamic>>> _viajesStream = _crearStream(_periodo);
 
   Stream<QuerySnapshot<Map<String, dynamic>>> _crearStream(_PeriodoFiltro p) {
     return widget.viajesCol
@@ -2412,18 +2537,14 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _PeriodoSelectorBar(
-          periodo: _periodo,
-          onChanged: _cambiarPeriodo,
-        ),
+        _PeriodoSelectorBar(periodo: _periodo, onChanged: _cambiarPeriodo),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: _viajesStream,
             builder: (context, snap) {
               final docs = snap.data?.docs ?? [];
               final drivers = {
-                for (final d in docs)
-                  (d.data()['driverName'] ?? 'Sin asignar').toString(),
+                for (final d in docs) (d.data()['driverName'] ?? 'Sin asignar').toString(),
               }.toList()
                 ..sort();
 
@@ -2449,10 +2570,7 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                           children: [
                             Text(
                               'RESUMEN • ${_periodo.etiqueta}',
-                              style: const TextStyle(
-                                color: Colors.white60,
-                                fontSize: 12,
-                              ),
+                              style: const TextStyle(color: Colors.white60, fontSize: 12),
                             ),
                             const SizedBox(height: 8),
                             Row(
@@ -2460,13 +2578,8 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                               children: [
                                 Column(
                                   children: [
-                                    const Text(
-                                      'Utilidad',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.white60,
-                                      ),
-                                    ),
+                                    const Text('Utilidad',
+                                        style: TextStyle(fontSize: 12, color: Colors.white60)),
                                     Text(
                                       widget.currency.format(totalUtilidad),
                                       style: const TextStyle(
@@ -2479,13 +2592,8 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                                 ),
                                 Column(
                                   children: [
-                                    const Text(
-                                      'Choferes',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.white60,
-                                      ),
-                                    ),
+                                    const Text('Choferes',
+                                        style: TextStyle(fontSize: 12, color: Colors.white60)),
                                     Text(
                                       widget.currency.format(totalPagar),
                                       style: const TextStyle(
@@ -2505,8 +2613,7 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                               max: 0.35,
                               divisions: 30,
                               activeColor: const Color(0xFFF97316),
-                              label:
-                                  'Comisión base: ${(_comision * 100).toStringAsFixed(0)}%',
+                              label: 'Comisión base: ${(_comision * 100).toStringAsFixed(0)}%',
                               onChanged: (v) => setState(() => _comision = v),
                             ),
                           ],
@@ -2525,23 +2632,15 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                           : () async {
                               setState(() => _exportando = true);
                               try {
-                                await widget.onGenerateAdminPdf(
-                                  docs,
-                                  _comision,
-                                  _periodo,
-                                );
+                                await widget.onGenerateAdminPdf(docs, _comision, _periodo);
                               } catch (e) {
                                 _avisarErrorPdf(e);
                               } finally {
-                                if (mounted) {
-                                  setState(() => _exportando = false);
-                                }
+                                if (mounted) setState(() => _exportando = false);
                               }
                             },
                       icon: const Icon(Icons.assessment_outlined),
-                      label: const Text(
-                        'PDF Admin (Ingresos, Egresos y Utilidad)',
-                      ),
+                      label: const Text('PDF Admin (Ingresos, Egresos, Horas y Rend.)'),
                     ),
                     const SizedBox(height: 18),
                     Card(
@@ -2550,13 +2649,8 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const Text(
-                              'Liquidación para Operador',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                              ),
-                            ),
+                            const Text('Liquidación para Operador',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                             const SizedBox(height: 10),
                             DropdownButtonFormField<String?>(
                               initialValue: _selectedDriver,
@@ -2570,24 +2664,17 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                                   child: Text('Todos los operadores'),
                                 ),
                                 ...drivers.map(
-                                  (name) => DropdownMenuItem<String?>(
-                                    value: name,
-                                    child: Text(name),
-                                  ),
+                                  (name) => DropdownMenuItem<String?>(value: name, child: Text(name)),
                                 ),
                               ],
-                              onChanged: (val) =>
-                                  setState(() => _selectedDriver = val),
+                              onChanged: (val) => setState(() => _selectedDriver = val),
                             ),
                             const SizedBox(height: 12),
                             OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: Colors.greenAccent,
-                                side: const BorderSide(
-                                  color: Colors.greenAccent,
-                                ),
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 13),
+                                side: const BorderSide(color: Colors.greenAccent),
+                                padding: const EdgeInsets.symmetric(vertical: 13),
                               ),
                               onPressed: docs.isEmpty || _exportando
                                   ? null
@@ -2603,15 +2690,11 @@ class _PdfLiquidacionTabState extends State<_PdfLiquidacionTab> {
                                       } catch (e) {
                                         _avisarErrorPdf(e);
                                       } finally {
-                                        if (mounted) {
-                                          setState(() => _exportando = false);
-                                        }
+                                        if (mounted) setState(() => _exportando = false);
                                       }
                                     },
                               icon: const Icon(Icons.receipt_long),
-                              label: const Text(
-                                'PDF Operador (Comisión y Gastos)',
-                              ),
+                              label: const Text('PDF Operador (Comisión y Gastos)'),
                             ),
                           ],
                         ),
@@ -2648,18 +2731,14 @@ class _UnidadesCrudTab extends StatelessWidget {
         stream: vehiclesCol.snapshots(),
         builder: (context, snap) {
           if (snap.hasError) {
-            return Center(
-              child: Text('Error al cargar unidades: ${snap.error}'),
-            );
+            return Center(child: Text('Error al cargar unidades: ${snap.error}'));
           }
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           final docs = snap.data!.docs;
           if (docs.isEmpty) {
-            return const Center(
-              child: Text('Sin unidades. Toca + para agregar.'),
-            );
+            return const Center(child: Text('Sin unidades. Toca + para agregar.'));
           }
           final vehicles = docs.map(Vehicle.fromDoc).toList();
           return ListView.builder(
@@ -2713,10 +2792,8 @@ class _UnidadesCrudTab extends StatelessWidget {
     final brandCtrl = TextEditingController(text: vehicle?.brand ?? '');
     final modelCtrl = TextEditingController(text: vehicle?.model ?? '');
     final plateCtrl = TextEditingController(text: vehicle?.plate ?? '');
-    final policyCtrl =
-        TextEditingController(text: vehicle?.insurancePolicy ?? '');
-    final obsCtrl =
-        TextEditingController(text: vehicle?.unitObservations ?? '');
+    final policyCtrl = TextEditingController(text: vehicle?.insurancePolicy ?? '');
+    final obsCtrl = TextEditingController(text: vehicle?.unitObservations ?? '');
     bool guardando = false;
 
     showDialog(
@@ -2728,55 +2805,24 @@ class _UnidadesCrudTab extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
-                controller: ecoCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Económico (opcional, ej. Unidad 01)',
-                ),
-              ),
-              TextField(
-                controller: brandCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Marca (ej. Freightliner)',
-                ),
-              ),
-              TextField(
-                controller: modelCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Modelo (ej. M2 / Torton)',
-                ),
-              ),
-              TextField(
-                controller: plateCtrl,
-                decoration: const InputDecoration(labelText: 'Placas'),
-              ),
-              TextField(
-                controller: policyCtrl,
-                decoration: const InputDecoration(labelText: 'Póliza de seguro'),
-              ),
-              TextField(
-                controller: obsCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Observaciones / Color',
-                ),
-              ),
+              TextField(controller: ecoCtrl, decoration: const InputDecoration(labelText: 'Económico (opcional, ej. Unidad 01)')),
+              TextField(controller: brandCtrl, decoration: const InputDecoration(labelText: 'Marca (ej. Freightliner)')),
+              TextField(controller: modelCtrl, decoration: const InputDecoration(labelText: 'Modelo (ej. M2 / Torton)')),
+              TextField(controller: plateCtrl, decoration: const InputDecoration(labelText: 'Placas')),
+              TextField(controller: policyCtrl, decoration: const InputDecoration(labelText: 'Póliza de seguro')),
+              TextField(controller: obsCtrl, decoration: const InputDecoration(labelText: 'Observaciones / Color')),
             ],
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () async {
               if (guardando) return;
               if (plateCtrl.text.trim().isEmpty) {
                 showDialog(
                   context: ctx,
-                  builder: (_) => const AlertDialog(
-                    content: Text('Captura las placas.'),
-                  ),
+                  builder: (_) => const AlertDialog(content: Text('Captura las placas.')),
                 );
                 return;
               }
@@ -2888,24 +2934,15 @@ class _UsuariosCrudTab extends StatelessWidget {
             children: [
               TextField(
                 controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Nombre',
-                  border: OutlineInputBorder(),
-                ),
+                decoration: const InputDecoration(labelText: 'Nombre', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 initialValue: role,
-                decoration: const InputDecoration(
-                  labelText: 'Rol',
-                  border: OutlineInputBorder(),
-                ),
+                decoration: const InputDecoration(labelText: 'Rol', border: OutlineInputBorder()),
                 items: const [
                   DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                  DropdownMenuItem(
-                    value: 'monitoreo',
-                    child: Text('Monitoreo'),
-                  ),
+                  DropdownMenuItem(value: 'monitoreo', child: Text('Monitoreo')),
                   DropdownMenuItem(value: 'chofer', child: Text('Chofer')),
                 ],
                 onChanged: (v) => setModalState(() => role = v ?? 'chofer'),
@@ -2913,10 +2950,7 @@ class _UsuariosCrudTab extends StatelessWidget {
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFF97316),
@@ -2929,15 +2963,10 @@ class _UsuariosCrudTab extends StatelessWidget {
                       if (name.isEmpty) return;
                       setModalState(() => guardando = true);
                       try {
-                        await userDoc.reference.update({
-                          'name': name,
-                          'role': role,
-                        });
+                        await userDoc.reference.update({'name': name, 'role': role});
                         if (ctx.mounted) Navigator.pop(ctx);
                       } catch (e) {
-                        if (ctx.mounted) {
-                          setModalState(() => guardando = false);
-                        }
+                        if (ctx.mounted) setModalState(() => guardando = false);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(content: Text('No se pudo guardar: $e')),

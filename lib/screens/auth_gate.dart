@@ -9,7 +9,7 @@ import 'login_screen.dart';
 
 // Descomenta estos imports cuando crees cada pantalla:
 import 'admin/admin_home_screen.dart';
-// import 'monitoring/monitoring_home_screen.dart';
+import 'monitoring/monitoring_home_screen.dart';
 import 'driver/driver_home_screen.dart';
 
 class AuthGate extends StatelessWidget {
@@ -132,11 +132,7 @@ class AuthGate extends StatelessWidget {
               case UserRole.admin:
                 return AdminHomeScreen(user: appUser);
               case UserRole.monitoreo:
-                // return MonitoringHomeScreen(user: appUser);
-                return _RolePlaceholderScreen(
-                  user: appUser,
-                  title: 'Monitoreo • Truck',
-                );
+                return MonitoringHomeScreen(user: appUser);
               case UserRole.chofer:
                 return DriverHomeScreen(user: appUser);
             }
