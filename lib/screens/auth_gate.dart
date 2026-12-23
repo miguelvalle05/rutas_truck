@@ -8,9 +8,9 @@ import 'code_activation_screen.dart';
 import 'login_screen.dart';
 
 // Descomenta estos imports cuando crees cada pantalla:
-// import 'admin/admin_home_screen.dart';
+import 'admin/admin_home_screen.dart';
 // import 'monitoring/monitoring_home_screen.dart';
-// import 'driver/driver_home_screen.dart';
+import 'driver/driver_home_screen.dart';
 
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
@@ -130,11 +130,7 @@ class AuthGate extends StatelessWidget {
             // Redirigir según el rol asignado en users_truck
             switch (appUser.role) {
               case UserRole.admin:
-                // return AdminHomeScreen(user: appUser);
-                return _RolePlaceholderScreen(
-                  user: appUser,
-                  title: 'Panel Admin • Truck',
-                );
+                return AdminHomeScreen(user: appUser);
               case UserRole.monitoreo:
                 // return MonitoringHomeScreen(user: appUser);
                 return _RolePlaceholderScreen(
@@ -142,11 +138,7 @@ class AuthGate extends StatelessWidget {
                   title: 'Monitoreo • Truck',
                 );
               case UserRole.chofer:
-                // return DriverHomeScreen(user: appUser);
-                return _RolePlaceholderScreen(
-                  user: appUser,
-                  title: 'Operador • Truck',
-                );
+                return DriverHomeScreen(user: appUser);
             }
           },
         );
